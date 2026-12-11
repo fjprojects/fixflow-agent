@@ -111,8 +111,18 @@ class GeminiPlanner:
             '"safety_notes": safety/isolation notes (max 400 chars), '
             '"action_items": array of 2-5 short repair action strings, '
             '"plan_steps": array of {\\"title\\": ..., \\"rationale\\": ...} '
-            "with 3-5 steps to resolve this complaint.}\n"
-            "Do not invent people, email addresses, IDs or zone codes.\n\n"
+            "with 3-5 steps to resolve this complaint, "
+            '"selected_tools": array of 1-6 {"tool_name": ..., "arguments": {...}} '
+            "choosing which of these allowlisted tools to run, in order: "
+            "lookup_building_zone{building, room_or_zone}, "
+            "search_existing_complaints{building, room_or_zone}, "
+            "check_open_work_orders{building, room_or_zone}, "
+            "find_on_call_technician{category, priority}, "
+            "estimate_sla_priority{priority}.}\n"
+            "Tool arguments must copy values from the complaint below. "
+            "Do not invent people, email addresses, IDs, technician names "
+            "or zone codes; omit exclude_*_id arguments entirely (the "
+            "backend supplies real IDs itself).\n\n"
             f"Reporter: {complaint.reporter_name}\n"
             f"Building: {complaint.building}\n"
             f"Room/zone: {complaint.room_or_zone}\n"
@@ -184,6 +194,8 @@ def validate_plan_payload(text):
             raise ValueError("Invalid Gemini plan step fields")
         plan_steps.append({"title": step_title, "rationale": rationale})
 
+    selected_tools = _validate_selected_tools(data.get("selected_tools"))
+
     return {
         "category": category,
         "priority": priority,
@@ -192,7 +204,39 @@ def validate_plan_payload(text):
         "safety_notes": safety_notes,
         "action_items": action_items,
         "plan_steps": plan_steps,
+        "selected_tools": selected_tools,
     }
+
+
+def _validate_selected_tools(raw):
+    """Shape-check Gemini's tool selection (allowlist enforced downstream).
+
+    Returns None when the key is absent (backend uses its canonical
+    sequence); raises ValueError on malformed shapes. Tool *names* are
+    checked against the registry by the orchestrator, which is the single
+    place that owns the allowlist.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not (1 <= len(raw) <= 6):
+        raise ValueError("Invalid Gemini selected_tools")
+    selected = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid Gemini selected tool entry")
+        tool_name = _clean_string(item.get("tool_name"), 80)
+        arguments = item.get("arguments", {})
+        if tool_name is None or not isinstance(arguments, dict) or len(arguments) > 6:
+            raise ValueError("Invalid Gemini selected tool entry")
+        clean_args = {}
+        for key, value in arguments.items():
+            if not isinstance(key, str) or not key or len(key) > 40:
+                raise ValueError("Invalid Gemini tool argument name")
+            if not isinstance(value, str) or not value.strip() or len(value) > 200:
+                raise ValueError("Invalid Gemini tool argument value")
+            clean_args[key] = value.strip()
+        selected.append({"tool_name": tool_name, "arguments": clean_args})
+    return selected
 
 
 class ResendClient:

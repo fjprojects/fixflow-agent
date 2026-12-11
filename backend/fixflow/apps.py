@@ -5,3 +5,6 @@ class FixflowConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "fixflow"
     verbose_name = "FixFlow Agent"
+
+    def ready(self):
+        from . import checks  # noqa: F401  (registers system checks)

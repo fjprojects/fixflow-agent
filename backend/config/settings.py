@@ -82,6 +82,12 @@ TEMPLATES = [
 
 def database_from_url(url):
     parsed = urlparse(url)
+    if parsed.scheme not in ("postgres", "postgresql"):
+        raise ValueError(
+            "DATABASE_URL must be a PostgreSQL/Supabase URL "
+            "(postgres:// or postgresql://); got scheme "
+            f"{parsed.scheme!r}. Unset DATABASE_URL for local SQLite."
+        )
     query = dict(parse_qsl(parsed.query))
     config = {
         "ENGINE": "django.db.backends.postgresql",
@@ -104,6 +110,9 @@ else:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
+            # Wait (up to 20s) instead of erroring when another local
+            # connection holds the SQLite write lock. Postgres ignores this.
+            "OPTIONS": {"timeout": 20},
         }
     }
 
@@ -156,8 +165,13 @@ RESEND_FROM_EMAIL = os.environ.get("RESEND_FROM_EMAIL", "onboarding@resend.dev")
 RESEND_TIMEOUT_SECONDS = env_int("RESEND_TIMEOUT_SECONDS", 10)
 RESEND_MAX_RETRIES = env_int("RESEND_MAX_RETRIES", 2)
 
-# Optional guard for approve/reject endpoints (empty = open, per API contract).
+# Approval-endpoint guard. In production (DJANGO_DEBUG=false) approval
+# endpoints REFUSE requests unless APPROVAL_API_TOKEN is set and matched;
+# they can never be silently open. The open behaviour is captured once at
+# startup (tests flip DEBUG later) and defaults to DEBUG, overridable with
+# FIXFLOW_ALLOW_OPEN_APPROVAL_ENDPOINTS=true for local demos only.
 APPROVAL_API_TOKEN = os.environ.get("APPROVAL_API_TOKEN", "").strip()
+APPROVAL_OPEN_ALLOWED = env_bool("FIXFLOW_ALLOW_OPEN_APPROVAL_ENDPOINTS", DEBUG)
 
 # --- Logging --------------------------------------------------------------
 LOGGING = {

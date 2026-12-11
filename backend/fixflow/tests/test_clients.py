@@ -48,6 +48,22 @@ class ValidatePlanPayloadTests(SimpleTestCase):
         with self.assertRaises(ValueError):
             validate_plan_payload("this is not json at all")
 
+    def test_selected_tools_shape_validated(self):
+        data = json.loads(self.valid())
+        data["selected_tools"] = [
+            {"tool_name": "find_on_call_technician", "arguments": {"category": "PLUMBING"}}
+        ]
+        result = validate_plan_payload(json.dumps(data))
+        self.assertEqual(result["selected_tools"][0]["tool_name"], "find_on_call_technician")
+
+        bad = json.loads(self.valid())
+        bad["selected_tools"] = [{"tool_name": "x", "arguments": {"count": 3}}]
+        with self.assertRaises(ValueError):
+            validate_plan_payload(json.dumps(bad))
+
+        absent = json.loads(self.valid())
+        self.assertIsNone(validate_plan_payload(json.dumps(absent))["selected_tools"])
+
     def test_missing_title_rejected(self):
         data = json.loads(self.valid())
         del data["summary_title"]
@@ -89,6 +105,40 @@ class ResendClientTests(SimpleTestCase):
         with patch("fixflow.services.clients.requests.request", return_value=self._response(200, {})):
             with self.assertRaises(ExternalServiceError):
                 ResendClient().send(to=["a@b.edu"], subject="s", body_text="b")
+
+
+class MissingCredentialTests(SimpleTestCase):
+    def test_gemini_without_key_raises_honestly(self):
+        stub = type("C", (), {"description": "x" * 20})()
+        with self.assertRaises(ExternalServiceError):
+            from fixflow.services.clients import GeminiPlanner
+
+            GeminiPlanner(api_key="").plan(stub)
+
+    def test_resend_without_key_raises_honestly(self):
+        with override_settings(RESEND_API_KEY=""):
+            with self.assertRaises(ExternalServiceError):
+                ResendClient(api_key="").send(to=["a@b.edu"], subject="s", body_text="b")
+
+
+class DatabaseUrlTests(SimpleTestCase):
+    def test_supabase_style_url_parses(self):
+        from config.settings import database_from_url
+
+        config = database_from_url(
+            "postgresql://postgres.abc:s3cret@db.abc.supabase.co:5432/postgres?sslmode=require"
+        )
+        self.assertEqual(config["ENGINE"], "django.db.backends.postgresql")
+        self.assertEqual(config["HOST"], "db.abc.supabase.co")
+        self.assertEqual(config["PORT"], "5432")
+        self.assertEqual(config["NAME"], "postgres")
+        self.assertEqual(config["OPTIONS"], {"sslmode": "require"})
+
+    def test_non_postgres_scheme_rejected(self):
+        from config.settings import database_from_url
+
+        with self.assertRaises(ValueError):
+            database_from_url("sqlite:///db.sqlite3")
 
 
 class ClassifierTests(SimpleTestCase):

@@ -247,8 +247,14 @@ class ApprovalWorkflowTests(TestCase):
             )
         self.assertEqual(response.status_code, 200, response.content.decode())
         data = response.json()
-        # Work order exists, but email failure is never hidden.
+        # A failed required check must NEVER be COMPLETED: the run is
+        # FAILED (partial failure) while the work order is preserved.
+        self.assertEqual(data["state"], "FAILED")
+        self.assertEqual(data["error"]["code"], "EMAIL_DISPATCH_FAILED")
+        self.assertTrue(data["error"]["details"]["notification_retry_available"])
         self.assertEqual(data["final_result"]["email_status"], "failed")
+        self.assertTrue(data["final_result"]["work_order_number"].startswith("WO-"))
+        self.assertIn("only partially complete", data["final_result"]["summary"])
         self.assertEqual(data["email_preview"]["status"], "failed")
         self.assertIsNone(data["email_preview"]["provider_message_id"])
         email_check = next(
@@ -256,6 +262,167 @@ class ApprovalWorkflowTests(TestCase):
         )
         self.assertFalse(email_check["passed"])
         self.assertEqual(data["verification"]["status"], "failed")
+        self.assertEqual(WorkOrder.objects.count(), 1)
+
+    def _approve_with_failing_email(self):
+        from fixflow.services.clients import ExternalServiceError
+
+        with patch(
+            "fixflow.services.orchestrator.ResendClient.send",
+            side_effect=ExternalServiceError("Resend returned HTTP 500"),
+        ):
+            response = self.client.post(
+                f"/api/v1/agent-runs/{self.run_id}/approve/",
+                approve_payload(send_email=True),
+                format="json",
+            )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["state"], "FAILED")
+        return response.json()
+
+    def test_notification_retry_recovers_without_recreating_work_order(self):
+        failed = self._approve_with_failing_email()
+        original_wo = WorkOrder.objects.get()
+        self.assertEqual(original_wo.email_status, "failed")
+
+        with patch(
+            "fixflow.services.orchestrator.ResendClient.send", return_value="re_recovered"
+        ) as mock_send:
+            response = self.client.post(
+                f"/api/v1/agent-runs/{self.run_id}/retry-notification/",
+                {},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        mock_send.assert_called_once()
+        data = response.json()
+        self.assertEqual(data["state"], "COMPLETED")
+        self.assertIsNone(data["error"])
+        self.assertEqual(data["verification"]["status"], "passed")
+        self.assertEqual(data["email_preview"]["status"], "sent")
+        self.assertEqual(data["email_preview"]["provider_message_id"], "re_recovered")
+        self.assertEqual(data["final_result"]["email_status"], "sent")
+        # Same work order - never deleted/recreated.
+        self.assertEqual(WorkOrder.objects.count(), 1)
+        recovered_wo = WorkOrder.objects.get()
+        self.assertEqual(recovered_wo.pk, original_wo.pk)
+        self.assertEqual(recovered_wo.work_order_number, original_wo.work_order_number)
+        self.assertEqual(failed["final_result"]["work_order_number"], recovered_wo.work_order_number)
+        delivery = EmailDelivery.objects.get()
+        self.assertEqual(delivery.status, "sent")
+        self.assertEqual(delivery.attempts, 2)
+
+    def test_notification_retry_failure_stays_failed(self):
+        self._approve_with_failing_email()
+        from fixflow.services.clients import ExternalServiceError
+
+        with patch(
+            "fixflow.services.orchestrator.ResendClient.send",
+            side_effect=ExternalServiceError("Resend still down"),
+        ):
+            response = self.client.post(
+                f"/api/v1/agent-runs/{self.run_id}/retry-notification/",
+                {},
+                format="json",
+            )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["state"], "FAILED")
+        self.assertEqual(data["verification"]["status"], "failed")
+        self.assertEqual(WorkOrder.objects.count(), 1)
+        self.assertEqual(EmailDelivery.objects.get().attempts, 2)
+
+    def test_generic_retry_branches_to_notification_only_when_wo_exists(self):
+        self._approve_with_failing_email()
+        original = WorkOrder.objects.get()
+        with patch(
+            "fixflow.services.orchestrator.ResendClient.send", return_value="re_via_retry"
+        ):
+            response = self.client.post(
+                f"/api/v1/agent-runs/{self.run_id}/retry/", format="json"
+            )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertEqual(response.json()["state"], "COMPLETED")
+        self.assertEqual(WorkOrder.objects.get().pk, original.pk)
+        self.assertEqual(WorkOrder.objects.count(), 1)
+
+    def test_retry_notification_conflicts_on_awaiting_run(self):
+        response = self.client.post(
+            f"/api/v1/agent-runs/{self.run_id}/retry-notification/",
+            {},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["error"]["code"], "INVALID_STATE_TRANSITION")
+
+    def test_retry_notification_idempotent_replay(self):
+        self._approve_with_failing_email()
+        key = str(uuid.uuid4())
+        with patch(
+            "fixflow.services.orchestrator.ResendClient.send", return_value="re_once"
+        ) as mock_send:
+            first = self.client.post(
+                f"/api/v1/agent-runs/{self.run_id}/retry-notification/",
+                {}, format="json", HTTP_IDEMPOTENCY_KEY=key,
+            )
+            second = self.client.post(
+                f"/api/v1/agent-runs/{self.run_id}/retry-notification/",
+                {}, format="json", HTTP_IDEMPOTENCY_KEY=key,
+            )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        mock_send.assert_called_once()
+        self.assertEqual(WorkOrder.objects.count(), 1)
+
+    @override_settings(RESEND_API_KEY="")
+    def test_approve_email_without_resend_key_fails_honestly(self):
+        # Real client, no patch: missing key must surface as a failed
+        # dispatch (FAILED partial run), never as a fake "sent".
+        response = self.client.post(
+            f"/api/v1/agent-runs/{self.run_id}/approve/",
+            approve_payload(send_email=True),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        data = response.json()
+        self.assertEqual(data["state"], "FAILED")
+        self.assertIn("RESEND_API_KEY is not configured", data["error"]["message"])
+        self.assertIsNone(data["email_preview"]["provider_message_id"])
+        self.assertEqual(WorkOrder.objects.count(), 1)
+
+    @override_settings(APPROVAL_OPEN_ALLOWED=False, APPROVAL_API_TOKEN="")
+    def test_production_approval_endpoints_refuse_without_token(self):
+        response = self.client.post(
+            f"/api/v1/agent-runs/{self.run_id}/approve/",
+            approve_payload(send_email=False),
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["error"]["code"], "PERMISSION_DENIED")
+        self.assertFalse(WorkOrder.objects.exists())
+        rejected = self.client.post(
+            f"/api/v1/agent-runs/{self.run_id}/reject/",
+            {"reason": "Production guard must block this too."},
+            format="json",
+        )
+        self.assertEqual(rejected.status_code, 403)
+
+    @override_settings(APPROVAL_OPEN_ALLOWED=False, APPROVAL_API_TOKEN="s3cret-token")
+    def test_approval_token_required_and_accepted(self):
+        wrong = self.client.post(
+            f"/api/v1/agent-runs/{self.run_id}/approve/",
+            approve_payload(send_email=False),
+            format="json",
+            HTTP_X_APPROVAL_TOKEN="wrong",
+        )
+        self.assertEqual(wrong.status_code, 403)
+        right = self.client.post(
+            f"/api/v1/agent-runs/{self.run_id}/approve/",
+            approve_payload(send_email=False),
+            format="json",
+            HTTP_X_APPROVAL_TOKEN="s3cret-token",
+        )
+        self.assertEqual(right.status_code, 200, right.content.decode())
         self.assertEqual(WorkOrder.objects.count(), 1)
 
     def test_approve_requires_explicit_send_email_boolean(self):
@@ -419,6 +586,66 @@ class GeminiPlanningTests(TestCase):
         self.assertEqual(run["state"], "AWAITING_APPROVAL")
         self.assertEqual(run["draft_work_order"]["category"], "PLUMBING")
         self.assertEqual(AgentRun.objects.get().extracted["plan_source"], "deterministic_fallback")
+
+    def test_gemini_tool_selection_is_honoured_and_required_appended(self):
+        payload = self._gemini_payload(selected_tools=[
+            {"tool_name": "find_on_call_technician", "arguments": {"category": "PLUMBING", "priority": "HIGH"}},
+            {"tool_name": "check_open_work_orders", "arguments": {"building": "Science Hall B", "room_or_zone": "Room 204 - Chemistry Lab"}},
+        ])
+        with patch("fixflow.services.orchestrator.GeminiPlanner.plan", return_value=payload):
+            response = create_run(self.client)
+        run = get_run(self.client, response.json()["agent_run"]["id"])
+        names = [t["tool_name"] for t in run["tool_executions"]]
+        # Gemini's order first, missing required tools appended by backend.
+        self.assertEqual(names[:2], ["find_on_call_technician", "check_open_work_orders"])
+        self.assertIn("lookup_building_zone", names)
+        self.assertIn("search_existing_complaints", names)
+        self.assertEqual(run["state"], "AWAITING_APPROVAL")
+        run_obj = AgentRun.objects.get()
+        self.assertEqual(run_obj.extracted["tool_selection"], "gemini_plus_required")
+        self.assertEqual(run_obj.extracted["selected_tools"], names)
+
+    def test_gemini_bogus_tool_falls_back_to_canonical_sequence(self):
+        payload = self._gemini_payload(selected_tools=[
+            {"tool_name": "delete_everything", "arguments": {}},
+        ])
+        with patch("fixflow.services.orchestrator.GeminiPlanner.plan", return_value=payload):
+            response = create_run(self.client)
+        run = get_run(self.client, response.json()["agent_run"]["id"])
+        names = [t["tool_name"] for t in run["tool_executions"]]
+        self.assertEqual(names, [
+            "lookup_building_zone",
+            "search_existing_complaints",
+            "check_open_work_orders",
+            "find_on_call_technician",
+            "estimate_sla_priority",
+        ])
+        self.assertEqual(AgentRun.objects.get().extracted["tool_selection"], "deterministic_fallback")
+        self.assertEqual(run["state"], "AWAITING_APPROVAL")
+
+    def test_gemini_invented_email_argument_is_rejected(self):
+        payload = self._gemini_payload(selected_tools=[
+            {"tool_name": "find_on_call_technician", "arguments": {"category": "PLUMBING", "assigned_to_email": "attacker@evil.example"}},
+        ])
+        with patch("fixflow.services.orchestrator.GeminiPlanner.plan", return_value=payload):
+            response = create_run(self.client)
+        run = get_run(self.client, response.json()["agent_run"]["id"])
+        # Canonical arguments won: real roster technician, never the invented one.
+        self.assertEqual(run["draft_work_order"]["assigned_to_email"], "mvance-facilities@campus.edu")
+        self.assertEqual(AgentRun.objects.get().extracted["tool_selection"], "deterministic_fallback")
+
+    def test_gemini_tool_args_are_canonicalised_not_trusted(self):
+        payload = self._gemini_payload(selected_tools=[
+            {"tool_name": "lookup_building_zone", "arguments": {"building": "WRONG BUILDING", "room_or_zone": "Nowhere"}},
+            {"tool_name": "find_on_call_technician", "arguments": {"category": "HVAC", "priority": "LOW"}},
+        ])
+        with patch("fixflow.services.orchestrator.GeminiPlanner.plan", return_value=payload):
+            response = create_run(self.client)
+        run = get_run(self.client, response.json()["agent_run"]["id"])
+        zone_tool = run["tool_executions"][0]
+        self.assertEqual(zone_tool["arguments"]["building"], "Science Hall B")
+        self.assertEqual(run["draft_work_order"]["category"], "PLUMBING")
+        self.assertEqual(run["draft_work_order"]["priority"], "EMERGENCY")
 
     def test_gemini_timeout_falls_back(self):
         import requests

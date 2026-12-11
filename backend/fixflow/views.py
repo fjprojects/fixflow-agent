@@ -27,15 +27,26 @@ logger = logging.getLogger("fixflow.api")
 
 
 def _check_approval_token(request):
-    """If APPROVAL_API_TOKEN is configured, require a matching header.
-    The frontend contract sends no credentials, so by default (demo) this
-    is open; deployments can set the token without code changes."""
+    """Guard every mutating approval action (approve/reject/retry-notification).
+
+    * Token configured -> matching X-Approval-Token header required.
+    * No token + open access not allowed (production default when
+      DJANGO_DEBUG=false) -> refuse outright (403): approval endpoints
+      can never be silently open in production.
+    * No token + open allowed (local demo default) -> allowed; the
+      frontend contract sends no credentials.
+    """
     token = getattr(settings, "APPROVAL_API_TOKEN", "")
-    if not token:
+    if token:
+        supplied = request.headers.get("X-Approval-Token", "")
+        if not hmac.compare_digest(supplied, token):
+            raise ApiForbidden("A valid X-Approval-Token header is required for this endpoint.")
         return
-    supplied = request.headers.get("X-Approval-Token", "")
-    if not hmac.compare_digest(supplied, token):
-        raise ApiForbidden("A valid X-Approval-Token header is required for this endpoint.")
+    if not getattr(settings, "APPROVAL_OPEN_ALLOWED", True):
+        raise ApiForbidden(
+            "Approval endpoints require APPROVAL_API_TOKEN to be configured "
+            "in production deployments."
+        )
 
 
 def _invalid_transition(run, expected):
@@ -171,13 +182,49 @@ class AgentRunViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
         updated = orchestrator.reject_run(run, decided_by, data["reason"])
         return Response(AgentRunSerializer(updated).data, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=["post"], url_path="retry-notification")
+    def retry_notification(self, request, pk=None):
+        """Notification-only retry: resends the approved email for an
+        already-persisted work order. Never recreates the work order.
+        Supports Idempotency-Key replay like approve."""
+        _check_approval_token(request)
+        run = self.get_object()
+        idempotency_key = (request.headers.get("Idempotency-Key") or "").strip()[:128]
+        if idempotency_key:
+            record = IdempotencyRecord.objects.filter(
+                run=run, endpoint="retry-notification", key=idempotency_key
+            ).first()
+            if record is not None:
+                return Response(record.response, status=record.status_code)
+        logger.info("notification retry requested run_id=%s", run.id)
+        updated = orchestrator.retry_notification(run)
+        payload = AgentRunSerializer(updated).data
+        if idempotency_key:
+            IdempotencyRecord.objects.create(
+                run=updated, endpoint="retry-notification", key=idempotency_key,
+                status_code=status.HTTP_200_OK, response=payload,
+            )
+        return Response(payload, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=["post"])
     def retry(self, request, pk=None):
         run = self.get_object()
         if run.state != AgentState.FAILED:
             raise _invalid_transition(run, AgentState.FAILED)
         logger.info("run retry requested run_id=%s", run.id)
-        updated = orchestrator.reset_run_for_retry(run)
+        work_order = WorkOrder.objects.filter(run=run).first()
+        if work_order is not None:
+            _check_approval_token(request)
+            # A persisted work order must never be deleted/recreated by a
+            # retry: notification-only recovery when email failed, else 409.
+            from .enums import EmailDispatchStatus
+
+            if work_order.email_status == EmailDispatchStatus.FAILED.value:
+                updated = orchestrator.retry_notification(run)
+            else:
+                raise _invalid_transition(run, AgentState.FAILED)
+        else:
+            updated = orchestrator.reset_run_for_retry(run)
         return Response(AgentRunSerializer(updated).data, status=status.HTTP_200_OK)
 
 
