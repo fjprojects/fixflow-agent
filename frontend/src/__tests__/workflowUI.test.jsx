@@ -11,26 +11,41 @@ describe('FixFlow Agent UI workflow integration', () => {
     const service = createFixflowService({ useSimulation: true, simStore: createSimulationStore() });
     const createSpy = vi.spyOn(service, 'createComplaint');
 
-    render(<App customService={service} initialUseSimulation={true} pollIntervalMs={20} />);
+    render(
+      <App
+        customService={service}
+        initialUseSimulation={true}
+        initialTab="new-complaint"
+        pollIntervalMs={20}
+      />
+    );
 
     await user.click(screen.getByRole('button', { name: /Launch Agent Triage/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Reporter name and campus email/i);
     expect(createSpy).not.toHaveBeenCalled();
   });
 
-  it('pauses at Human Approval Gate with email checkbox unchecked by default and skips email unless checked', async () => {
+  it('pauses at Human Approval Gate with email unchecked by default, requires confirmation, and skips email unless checked', async () => {
     const user = userEvent.setup();
     const service = createFixflowService({ useSimulation: true, simStore: createSimulationStore() });
     const approveSpy = vi.spyOn(service, 'approveRun');
 
-    render(<App customService={service} initialUseSimulation={true} pollIntervalMs={20} />);
+    render(
+      <App
+        customService={service}
+        initialUseSimulation={true}
+        initialTab="new-complaint"
+        pollIntervalMs={20}
+      />
+    );
 
-    // Use sample preset and submit
     await user.click(screen.getByRole('button', { name: /Lab Pipe Leak/i }));
     await user.click(screen.getByRole('button', { name: /Launch Agent Triage/i }));
 
-    // Wait for pipeline to reach AWAITING_APPROVAL
     expect(await screen.findByText(/Human Approval Required/i, {}, { timeout: 3000 })).toBeInTheDocument();
+
+    // 9-step timeline should be rendered
+    expect(screen.getByLabelText(/9-step AI agent execution timeline/i)).toBeInTheDocument();
 
     // Email checkbox MUST default to unchecked
     const emailCheckbox = screen.getByRole('checkbox', {
@@ -38,8 +53,12 @@ describe('FixFlow Agent UI workflow integration', () => {
     });
     expect(emailCheckbox).not.toBeChecked();
 
-    // Approve without checking email
+    // Clicking Approve & Execute opens confirmation dialog before irreversible action
     await user.click(screen.getByRole('button', { name: /Approve & Execute/i }));
+    expect(screen.getByRole('alertdialog', { name: /Confirm irreversible approval action/i })).toBeInTheDocument();
+    expect(approveSpy).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /Confirm & Execute/i }));
 
     await waitFor(() => {
       expect(approveSpy).toHaveBeenCalledWith(
@@ -48,17 +67,23 @@ describe('FixFlow Agent UI workflow integration', () => {
       );
     });
 
-    // Wait for verification and final result
     expect(await screen.findByText(/Work Order Finalized:/i, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(screen.getByText(/Not Sent \(skipped_by_user\)/i)).toBeInTheDocument();
   });
 
-  it('dispatches simulated email only when operator explicitly checks email authorization', async () => {
+  it('dispatches simulated email only when operator explicitly checks email authorization and confirms', async () => {
     const user = userEvent.setup();
     const service = createFixflowService({ useSimulation: true, simStore: createSimulationStore() });
     const approveSpy = vi.spyOn(service, 'approveRun');
 
-    render(<App customService={service} initialUseSimulation={true} pollIntervalMs={20} />);
+    render(
+      <App
+        customService={service}
+        initialUseSimulation={true}
+        initialTab="new-complaint"
+        pollIntervalMs={20}
+      />
+    );
 
     await user.click(screen.getByRole('button', { name: /HVAC Failure/i }));
     await user.click(screen.getByRole('button', { name: /Launch Agent Triage/i }));
@@ -72,6 +97,7 @@ describe('FixFlow Agent UI workflow integration', () => {
     expect(emailCheckbox).toBeChecked();
 
     await user.click(screen.getByRole('button', { name: /Approve & Execute/i }));
+    await user.click(screen.getByRole('button', { name: /Confirm & Execute/i }));
 
     await waitFor(() => {
       expect(approveSpy).toHaveBeenCalledWith(
@@ -88,7 +114,14 @@ describe('FixFlow Agent UI workflow integration', () => {
     const user = userEvent.setup();
     const service = createFixflowService({ useSimulation: true, simStore: createSimulationStore() });
 
-    render(<App customService={service} initialUseSimulation={true} pollIntervalMs={20} />);
+    render(
+      <App
+        customService={service}
+        initialUseSimulation={true}
+        initialTab="new-complaint"
+        pollIntervalMs={20}
+      />
+    );
 
     await user.click(screen.getByRole('button', { name: /Lab Pipe Leak/i }));
     await user.click(screen.getByRole('button', { name: /Launch Agent Triage/i }));
