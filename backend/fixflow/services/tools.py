@@ -50,7 +50,9 @@ def search_existing_complaints(building, room_or_zone, exclude_complaint_id=None
         }
         for item in queryset.order_by("-created_at")[:10]
     ]
-    return {"match_count": len(matches), "matches": matches}
+    # "open_matches" mirrors check_open_work_orders so timeline consumers
+    # reading either duplicate-search tool see the same count.
+    return {"match_count": len(matches), "open_matches": len(matches), "matches": matches}
 
 
 def check_open_work_orders(building, room_or_zone, exclude_run_id=None):

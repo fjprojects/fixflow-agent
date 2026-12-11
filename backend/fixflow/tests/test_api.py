@@ -170,6 +170,12 @@ class HealthAndComplaintTests(TestCase):
         run = get_run(self.client, second.json()["agent_run"]["id"])
         tool = next(t for t in run["tool_executions"] if t["tool_name"] == "check_open_work_orders")
         self.assertGreaterEqual(tool["output"]["open_matches"], 1)
+        # Both duplicate-search tools expose open_matches for timeline consumers.
+        search = next(
+            t for t in run["tool_executions"] if t["tool_name"] == "search_existing_complaints"
+        )
+        self.assertGreaterEqual(search["output"]["open_matches"], 1)
+        self.assertEqual(search["output"]["open_matches"], search["output"]["match_count"])
         self.assertGreaterEqual(run["draft_work_order"]["duplicate_matches"], 1)
 
 
