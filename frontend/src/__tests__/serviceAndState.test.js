@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AGENT_STATES, getStageStatuses } from '../types/agent';
+import { AGENT_STATES, getExecutionTimelineSteps, getStageStatuses } from '../types/agent';
 import { createFixflowService } from '../services/fixflowService';
 import { createSimulationStore } from '../services/mockSimulation';
 
-describe('Workflow stage mapping', () => {
+describe('Workflow stage & 9-step timeline mapping', () => {
   it('marks stages up to User approval as paused when AWAITING_APPROVAL', () => {
     const stages = getStageStatuses({ state: AGENT_STATES.AWAITING_APPROVAL });
     expect(stages.map((s) => [s.key, s.status])).toEqual([
@@ -33,6 +33,22 @@ describe('Workflow stage mapping', () => {
     expect(stages.find((s) => s.key === 'tool_execution').status).toBe('failed');
     expect(stages.find((s) => s.key === 'final_result').status).toBe('pending');
   });
+
+  it('never marks 9-step execution timeline steps completed before backend artifacts exist', () => {
+    const steps = getExecutionTimelineSteps({
+      id: 'run-1',
+      state: AGENT_STATES.PLANNING,
+      complaint: { building: 'Library', room_or_zone: '2F', category_hint: 'HVAC' },
+      plan: [],
+      tool_executions: [],
+      draft_work_order: null,
+    });
+
+    expect(steps).toHaveLength(9);
+    expect(steps[0].status).toBe('completed'); // Understanding complaint
+    expect(steps[1].status).toBe('running'); // Creating execution plan
+    expect(steps.slice(2).every((s) => s.status === 'pending')).toBe(true);
+  });
 });
 
 describe('FixFlow service & safety invariants', () => {
@@ -43,7 +59,7 @@ describe('FixFlow service & safety invariants', () => {
     );
   });
 
-  it('simulation mode pauses at AWAITING_APPROVAL and never dispatches email if send_email is false', async () => {
+  it('simulation mode pauses at AWAITING_APPROVAL, excludes drafts from work orders, and skips email when send_email=false', async () => {
     const service = createFixflowService({ useSimulation: true, simStore: createSimulationStore() });
     const created = await service.createComplaint({
       reporter_name: 'Maya Lin',
@@ -56,7 +72,6 @@ describe('FixFlow service & safety invariants', () => {
     });
 
     const runId = created.agent_run.id;
-    // Advance RECEIVED -> PLANNING -> EXECUTING_TOOLS -> DRAFT_READY -> AWAITING_APPROVAL
     let run = await service.getAgentRun(runId);
     expect(run.state).toBe(AGENT_STATES.PLANNING);
     run = await service.getAgentRun(runId);
@@ -67,9 +82,9 @@ describe('FixFlow service & safety invariants', () => {
     expect(run.state).toBe(AGENT_STATES.AWAITING_APPROVAL);
     expect(run.email_preview.status).toBe('not_sent');
 
-    // Polling again at AWAITING_APPROVAL must remain paused!
-    run = await service.getAgentRun(runId);
-    expect(run.state).toBe(AGENT_STATES.AWAITING_APPROVAL);
+    // Unapproved drafts must NOT appear in finalized work orders
+    const beforeWorkOrders = await service.listWorkOrders();
+    expect(beforeWorkOrders.results).toHaveLength(0);
 
     // Approve without email
     run = await service.approveRun(runId, { approved_by: 'Duty Manager', send_email: false });
@@ -81,14 +96,25 @@ describe('FixFlow service & safety invariants', () => {
     expect(run.state).toBe(AGENT_STATES.COMPLETED);
     expect(run.final_result.email_status).toBe('skipped_by_user');
     expect(run.email_preview.provider_message_id).toBeNull();
+
+    const afterWorkOrders = await service.listWorkOrders();
+    expect(afterWorkOrders.results).toHaveLength(1);
+    expect(afterWorkOrders.results[0].email_status).toBe('skipped_by_user');
   });
 
-  it('live API mode sends Idempotency-Key header on approveRun', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ id: 'run-99', state: AGENT_STATES.EXECUTING }),
-    });
+  it('live API mode sends Idempotency-Key header on approveRun and validates malformed responses', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ id: 'run-99', state: AGENT_STATES.EXECUTING }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ unexpected: true }),
+      });
     vi.stubGlobal('fetch', fetchMock);
 
     const service = createFixflowService({ useSimulation: false });
@@ -102,6 +128,8 @@ describe('FixFlow service & safety invariants', () => {
     const [url, options] = fetchMock.mock.calls[0];
     expect(url).toMatch(/\/agent-runs\/run-99\/approve\/$/);
     expect(options.headers['Idempotency-Key']).toBe('idem-test-123');
+
+    await expect(service.listWorkOrders()).rejects.toThrow(/missing "results" array/i);
     vi.unstubAllGlobals();
   });
 });

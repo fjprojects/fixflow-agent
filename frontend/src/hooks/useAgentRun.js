@@ -4,8 +4,11 @@ import { ACTIVE_POLLING_STATES } from '../types/agent';
 export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
   const [healthStatus, setHealthStatus] = useState(null);
   const [complaints, setComplaints] = useState([]);
+  const [workOrders, setWorkOrders] = useState([]);
+  const [runCache, setRunCache] = useState({});
   const [activeRun, setActiveRun] = useState(null);
   const [activeRunId, setActiveRunId] = useState(null);
+  const [isLoadingDashboard, setIsLoadingDashboard] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isActing, setIsActing] = useState(false);
   const [apiError, setApiError] = useState('');
@@ -18,34 +21,70 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
     };
   }, []);
 
+  const cacheRun = useCallback((snapshot) => {
+    if (!snapshot?.id) return;
+    setRunCache((prev) => ({ ...prev, [snapshot.id]: snapshot }));
+  }, []);
+
   const refreshHealth = useCallback(async () => {
     try {
       const res = await service.checkHealth();
       if (mountedRef.current) {
         setHealthStatus(res);
       }
+      return res;
     } catch {
       if (mountedRef.current) {
         setHealthStatus({ status: 'offline' });
       }
+      return { status: 'offline' };
     }
   }, [service]);
 
   const refreshComplaints = useCallback(async () => {
     try {
-      const data = await service.listComplaints({ limit: 25 });
+      const data = await service.listComplaints({ limit: 50 });
       if (mountedRef.current) {
         setComplaints(Array.isArray(data?.results) ? data.results : []);
       }
-    } catch {
-      // Non-fatal on initial load if backend is offline
+      return data;
+    } catch (err) {
+      if (mountedRef.current && err?.name !== 'AbortError') {
+        setApiError(err?.message || 'Unable to load complaints.');
+      }
+      return null;
     }
   }, [service]);
 
+  const refreshWorkOrders = useCallback(async () => {
+    try {
+      const data = await service.listWorkOrders({ limit: 50 });
+      if (mountedRef.current) {
+        setWorkOrders(Array.isArray(data?.results) ? data.results : []);
+      }
+      return data;
+    } catch (err) {
+      if (mountedRef.current && err?.name !== 'AbortError') {
+        setApiError(err?.message || 'Unable to load work orders.');
+      }
+      return null;
+    }
+  }, [service]);
+
+  const refreshAll = useCallback(async () => {
+    setIsLoadingDashboard(true);
+    setApiError('');
+    try {
+      await Promise.all([refreshHealth(), refreshComplaints(), refreshWorkOrders()]);
+    } finally {
+      if (mountedRef.current) setIsLoadingDashboard(false);
+    }
+  }, [refreshHealth, refreshComplaints, refreshWorkOrders]);
+
   useEffect(() => {
-    refreshHealth();
-    refreshComplaints();
-  }, [refreshHealth, refreshComplaints]);
+    setRunCache({});
+    refreshAll();
+  }, [refreshAll]);
 
   const fetchRunSnapshot = useCallback(
     async (runId) => {
@@ -53,8 +92,12 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         const snapshot = await service.getAgentRun(runId);
         if (!mountedRef.current) return null;
         setActiveRun(snapshot);
+        cacheRun(snapshot);
         setApiError('');
         refreshComplaints();
+        if (snapshot.state === 'COMPLETED') {
+          refreshWorkOrders();
+        }
         return snapshot;
       } catch (err) {
         if (mountedRef.current && err?.name !== 'AbortError') {
@@ -63,7 +106,7 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         return null;
       }
     },
-    [service, refreshComplaints]
+    [service, cacheRun, refreshComplaints, refreshWorkOrders]
   );
 
   // Poll while the active run is in a non-paused, non-terminal state
@@ -89,6 +132,7 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         const initialSnapshot = await service.getAgentRun(runId);
         if (mountedRef.current) {
           setActiveRun(initialSnapshot);
+          cacheRun(initialSnapshot);
           await refreshComplaints();
         }
         return initialSnapshot;
@@ -101,14 +145,14 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         if (mountedRef.current) setIsSubmitting(false);
       }
     },
-    [service, refreshComplaints]
+    [service, cacheRun, refreshComplaints]
   );
 
   const selectRun = useCallback(
     async (runId) => {
       setActiveRunId(runId);
       setApiError('');
-      await fetchRunSnapshot(runId);
+      return fetchRunSnapshot(runId);
     },
     [fetchRunSnapshot]
   );
@@ -127,7 +171,8 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         const updated = await service.approveRun(runId, payload);
         if (mountedRef.current) {
           setActiveRun(updated);
-          await refreshComplaints();
+          cacheRun(updated);
+          await Promise.all([refreshComplaints(), refreshWorkOrders()]);
         }
         return updated;
       } catch (err) {
@@ -139,7 +184,7 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         if (mountedRef.current) setIsActing(false);
       }
     },
-    [service, refreshComplaints]
+    [service, cacheRun, refreshComplaints, refreshWorkOrders]
   );
 
   const rejectRun = useCallback(
@@ -150,6 +195,7 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         const updated = await service.rejectRun(runId, payload);
         if (mountedRef.current) {
           setActiveRun(updated);
+          cacheRun(updated);
           await refreshComplaints();
         }
         return updated;
@@ -162,7 +208,7 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         if (mountedRef.current) setIsActing(false);
       }
     },
-    [service, refreshComplaints]
+    [service, cacheRun, refreshComplaints]
   );
 
   const retryRun = useCallback(
@@ -173,6 +219,7 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         const updated = await service.retryRun(runId);
         if (mountedRef.current) {
           setActiveRun(updated);
+          cacheRun(updated);
           await refreshComplaints();
         }
         return updated;
@@ -185,16 +232,20 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
         if (mountedRef.current) setIsActing(false);
       }
     },
-    [service, refreshComplaints]
+    [service, cacheRun, refreshComplaints]
   );
 
   return {
     healthStatus,
     complaints,
+    workOrders,
+    runCache,
     activeRun,
+    isLoadingDashboard,
     isSubmitting,
     isActing,
     apiError,
+    setApiError,
     submitComplaint,
     selectRun,
     clearActiveRun,
@@ -202,5 +253,6 @@ export function useAgentRun(service, { pollIntervalMs = 1000 } = {}) {
     rejectRun,
     retryRun,
     refreshHealth,
+    refreshAll,
   };
 }
