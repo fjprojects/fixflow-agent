@@ -1,0 +1,406 @@
+import { AGENT_STATES } from '../types/agent';
+import { ApiError } from './apiClient';
+
+const SLA_BY_PRIORITY = {
+  EMERGENCY: 30,
+  HIGH: 120,
+  MEDIUM: 480,
+  LOW: 1440,
+};
+
+const TRADE_ROSTER = {
+  PLUMBING: { name: 'Marcus Vance', email: 'mvance-facilities@campus.edu' },
+  ELECTRICAL: { name: 'Elena Rostova', email: 'erostova-facilities@campus.edu' },
+  HVAC: { name: 'Devon Brooks', email: 'dbrooks-facilities@campus.edu' },
+  STRUCTURAL: { name: 'Priya Nair', email: 'pnair-facilities@campus.edu' },
+  IT_NETWORK: { name: 'Jordan Lee', email: 'jlee-campusit@campus.edu' },
+  SAFETY_SECURITY: { name: 'Samira Patel', email: 'spatel-safety@campus.edu' },
+  CUSTODIAL: { name: 'Carlos Rivera', email: 'crivera-custodial@campus.edu' },
+  OTHER: { name: 'Campus Operations Desk', email: 'opsdesk@campus.edu' },
+};
+
+function makeId(prefix) {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+export function createSimulationStore() {
+  const runs = new Map();
+  let woCounter = 41;
+
+  function buildPlan(complaint) {
+    return [
+      {
+        step_number: 1,
+        title: 'Classify facility hazard & zone',
+        rationale: `Assess ${complaint.category_hint} complaint in ${complaint.building} (${complaint.room_or_zone}).`,
+        status: 'pending',
+      },
+      {
+        step_number: 2,
+        title: 'Check open duplicate work orders',
+        rationale: `Verify whether active tickets already exist for ${complaint.building}.`,
+        status: 'pending',
+      },
+      {
+        step_number: 3,
+        title: 'Match on-call trade & draft work order',
+        rationale: `Determine SLA target and prepare draft work order for human approval.`,
+        status: 'pending',
+      },
+    ];
+  }
+
+  function advanceRun(record) {
+    const run = record.run;
+    const complaint = run.complaint;
+    const tech = TRADE_ROSTER[complaint.category_hint] || TRADE_ROSTER.OTHER;
+    const priority = complaint.urgency_hint || 'MEDIUM';
+    const sla = SLA_BY_PRIORITY[priority] || 480;
+
+    if (run.state === AGENT_STATES.RECEIVED) {
+      run.state = AGENT_STATES.PLANNING;
+      run.plan = buildPlan(complaint).map((step, i) => ({
+        ...step,
+        status: i === 0 ? 'running' : 'pending',
+      }));
+      run.updated_at = nowIso();
+      return run;
+    }
+
+    if (run.state === AGENT_STATES.PLANNING) {
+      run.state = AGENT_STATES.EXECUTING_TOOLS;
+      run.plan = run.plan.map((s, i) => ({
+        ...s,
+        status: i === 0 ? 'completed' : i === 1 ? 'running' : 'pending',
+      }));
+      run.tool_executions = [
+        {
+          id: 'sim-t-01',
+          tool_name: 'lookup_building_zone',
+          arguments: { building: complaint.building, room_or_zone: complaint.room_or_zone },
+          status: 'completed',
+          duration_ms: 85,
+          output: {
+            zone_code: `${complaint.building.slice(0, 3).toUpperCase()}-Z1`,
+            critical_facility: priority === 'EMERGENCY' || priority === 'HIGH',
+          },
+          executed_at: nowIso(),
+        },
+      ];
+      run.updated_at = nowIso();
+      return run;
+    }
+
+    if (run.state === AGENT_STATES.EXECUTING_TOOLS) {
+      run.state = AGENT_STATES.DRAFT_READY;
+      run.plan = run.plan.map((s) => ({ ...s, status: 'completed' }));
+      run.tool_executions = [
+        ...run.tool_executions,
+        {
+          id: 'sim-t-02',
+          tool_name: 'check_open_work_orders',
+          arguments: { building: complaint.building, room_or_zone: complaint.room_or_zone },
+          status: 'completed',
+          duration_ms: 64,
+          output: { open_matches: 0 },
+          executed_at: nowIso(),
+        },
+        {
+          id: 'sim-t-03',
+          tool_name: 'find_on_call_technician',
+          arguments: { category: complaint.category_hint, priority },
+          status: 'completed',
+          duration_ms: 92,
+          output: {
+            primary_technician: tech.name,
+            technician_email: tech.email,
+            sla_response_minutes: sla,
+          },
+          executed_at: nowIso(),
+        },
+      ];
+      run.draft_work_order = {
+        title: `${complaint.category_hint}: ${complaint.building} (${complaint.room_or_zone})`,
+        building: complaint.building,
+        room_or_zone: complaint.room_or_zone,
+        category: complaint.category_hint,
+        priority,
+        assigned_to_name: tech.name,
+        assigned_to_email: tech.email,
+        sla_target_minutes: sla,
+        safety_notes: 'Verify area safety and lock out adjacent hazards before repair.',
+        action_items: [
+          `Inspect ${complaint.room_or_zone} in ${complaint.building}`,
+          'Perform containment and corrective maintenance',
+          'Log repair notes and close inspection checklist',
+        ],
+      };
+      run.email_preview = {
+        status: 'not_sent',
+        provider: 'resend',
+        to: [tech.email],
+        cc: [complaint.reporter_email],
+        subject: `[${priority}] Work Order Draft: ${complaint.building} — ${complaint.room_or_zone}`,
+        body_text: `Assigned Technician: ${tech.name}\nLocation: ${complaint.building}, ${complaint.room_or_zone}\nPriority: ${priority} (${sla} min SLA)\nIssue: ${complaint.description}`,
+        provider_message_id: null,
+        sent_at: null,
+      };
+      run.updated_at = nowIso();
+      return run;
+    }
+
+    if (run.state === AGENT_STATES.DRAFT_READY) {
+      run.state = AGENT_STATES.AWAITING_APPROVAL;
+      run.updated_at = nowIso();
+      return run;
+    }
+
+    if (run.state === AGENT_STATES.EXECUTING) {
+      run.state = AGENT_STATES.VERIFYING;
+      run.updated_at = nowIso();
+      return run;
+    }
+
+    if (run.state === AGENT_STATES.VERIFYING) {
+      woCounter += 1;
+      const woNum = `SIM-WO-2026-${String(woCounter).padStart(4, '0')}`;
+      const woId = makeId('wo');
+      const emailAuthorized = Boolean(run.approval?.send_email_authorized);
+      const emailStatus = emailAuthorized ? 'sent' : 'skipped_by_user';
+
+      if (emailAuthorized) {
+        run.email_preview = {
+          ...run.email_preview,
+          status: 'sent',
+          provider_message_id: `sim_re_${woCounter}x9a`,
+          sent_at: nowIso(),
+        };
+      } else {
+        run.email_preview = {
+          ...run.email_preview,
+          status: 'skipped_by_user',
+          provider_message_id: null,
+          sent_at: null,
+        };
+      }
+
+      run.verification = {
+        status: 'passed',
+        checks: [
+          {
+            name: 'work_order_persisted',
+            passed: true,
+            detail: `[SIMULATED] Recorded draft outcome as ${woNum} in local preview memory (no PostgreSQL write).`,
+          },
+          {
+            name: 'sla_timer_started',
+            passed: true,
+            detail: `[SIMULATED] ${run.draft_work_order.sla_target_minutes}-minute ${run.draft_work_order.priority} SLA target validated.`,
+          },
+          {
+            name: 'email_dispatch_verified',
+            passed: true,
+            detail: emailAuthorized
+              ? `[SIMULATED] Email preview marked as simulated send (${run.email_preview.provider_message_id}) — no real Resend email dispatched.`
+              : 'Skipped by operator — no email dispatched.',
+          },
+        ],
+      };
+
+      run.final_result = {
+        work_order_id: woId,
+        work_order_number: woNum,
+        summary: emailAuthorized
+          ? `[SIMULATED] ${woNum} finalized for ${run.draft_work_order.assigned_to_name}; email simulated only.`
+          : `[SIMULATED] ${woNum} finalized for ${run.draft_work_order.assigned_to_name}; email skipped by operator.`,
+        email_status: emailStatus,
+        completed_at: nowIso(),
+      };
+
+      run.state = AGENT_STATES.COMPLETED;
+      run.updated_at = nowIso();
+      return run;
+    }
+
+    return run;
+  }
+
+  return {
+    async checkHealth() {
+      return {
+        status: 'ok',
+        service: 'fixflow-local-simulation',
+        timestamp: nowIso(),
+        dependencies: {
+          database: 'simulated',
+          gemini: 'simulated',
+          resend: 'disabled_in_simulation',
+        },
+      };
+    },
+
+    async createComplaint(payload) {
+      const complaintId = makeId('cmp');
+      const runId = makeId('run');
+      const createdAt = nowIso();
+
+      const complaint = {
+        id: complaintId,
+        reporter_name: payload.reporter_name.trim(),
+        reporter_email: payload.reporter_email.trim(),
+        building: payload.building.trim(),
+        room_or_zone: payload.room_or_zone.trim(),
+        category_hint: payload.category_hint || 'OTHER',
+        urgency_hint: payload.urgency_hint || 'MEDIUM',
+        description: payload.description.trim(),
+        created_at: createdAt,
+      };
+
+      const run = {
+        id: runId,
+        is_simulated: true,
+        complaint,
+        state: AGENT_STATES.RECEIVED,
+        error: null,
+        plan: [],
+        tool_executions: [],
+        draft_work_order: null,
+        email_preview: null,
+        approval: null,
+        verification: { status: 'pending', checks: [] },
+        final_result: null,
+        created_at: createdAt,
+        updated_at: createdAt,
+      };
+
+      runs.set(runId, { run });
+
+      return {
+        complaint,
+        agent_run: {
+          id: runId,
+          complaint_id: complaintId,
+          state: run.state,
+          current_stage: 'complaint',
+          created_at: createdAt,
+          updated_at: createdAt,
+        },
+      };
+    },
+
+    async listComplaints() {
+      const results = Array.from(runs.values())
+        .sort((a, b) => new Date(b.run.created_at) - new Date(a.run.created_at))
+        .map(({ run }) => ({
+          id: run.complaint.id,
+          building: run.complaint.building,
+          room_or_zone: run.complaint.room_or_zone,
+          description: run.complaint.description,
+          created_at: run.complaint.created_at,
+          latest_run: {
+            id: run.id,
+            state: run.state,
+            priority: run.draft_work_order?.priority || run.complaint.urgency_hint,
+            updated_at: run.updated_at,
+          },
+        }));
+
+      return { count: results.length, next: null, previous: null, results };
+    },
+
+    async getAgentRun(runId) {
+      const record = runs.get(runId);
+      if (!record) {
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+      }
+      advanceRun(record);
+      return structuredClone(record.run);
+    },
+
+    async approveRun(runId, payload) {
+      const record = runs.get(runId);
+      if (!record) {
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+      }
+      const { run } = record;
+      if (run.state !== AGENT_STATES.AWAITING_APPROVAL) {
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_STATE_TRANSITION',
+          message: `Run cannot be approved while in state ${run.state}.`,
+          details: { current_state: run.state, expected_state: AGENT_STATES.AWAITING_APPROVAL },
+        });
+      }
+
+      if (payload.overrides) {
+        run.draft_work_order = {
+          ...run.draft_work_order,
+          ...payload.overrides,
+          sla_target_minutes:
+            SLA_BY_PRIORITY[payload.overrides.priority || run.draft_work_order.priority] ||
+            run.draft_work_order.sla_target_minutes,
+        };
+        if (payload.overrides.assigned_to_email) {
+          run.email_preview = {
+            ...run.email_preview,
+            to: [payload.overrides.assigned_to_email],
+          };
+        }
+      }
+
+      run.approval = {
+        decision: 'APPROVED',
+        decided_by: payload.approved_by || 'Campus Duty Operator',
+        send_email_authorized: Boolean(payload.send_email),
+        operator_notes: payload.operator_notes || '',
+        decided_at: nowIso(),
+      };
+      run.state = AGENT_STATES.EXECUTING;
+      run.updated_at = nowIso();
+      return structuredClone(run);
+    },
+
+    async rejectRun(runId, payload) {
+      const record = runs.get(runId);
+      if (!record) {
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+      }
+      const { run } = record;
+      if (run.state !== AGENT_STATES.AWAITING_APPROVAL) {
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_STATE_TRANSITION',
+          message: `Run cannot be rejected while in state ${run.state}.`,
+        });
+      }
+      run.approval = {
+        decision: 'REJECTED',
+        decided_by: payload.rejected_by || 'Campus Duty Operator',
+        send_email_authorized: false,
+        operator_notes: payload.reason,
+        decided_at: nowIso(),
+      };
+      run.state = AGENT_STATES.REJECTED;
+      run.updated_at = nowIso();
+      return structuredClone(run);
+    },
+
+    async retryRun(runId) {
+      const record = runs.get(runId);
+      if (!record) {
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+      }
+      record.run.state = AGENT_STATES.RECEIVED;
+      record.run.error = null;
+      record.run.updated_at = nowIso();
+      return structuredClone(record.run);
+    },
+  };
+}

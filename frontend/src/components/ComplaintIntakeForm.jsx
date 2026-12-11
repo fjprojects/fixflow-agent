@@ -1,0 +1,242 @@
+import { useState } from 'react';
+import { Send, Sparkles } from 'lucide-react';
+import { MAINTENANCE_CATEGORIES, PRIORITY_LEVELS } from '../types/agent';
+
+const SAMPLE_COMPLAINTS = [
+  {
+    label: 'Lab Pipe Leak',
+    data: {
+      reporter_name: 'Dr. Maya Lin',
+      reporter_email: 'mlin@campus.edu',
+      building: 'Science Hall B',
+      room_or_zone: 'Room 204 - Chemistry Lab',
+      category_hint: 'PLUMBING',
+      urgency_hint: 'EMERGENCY',
+      description:
+        'Water leaking steadily from ceiling pipe above fume hood #3 and pooling near a 120V lab outlet.',
+    },
+  },
+  {
+    label: 'HVAC Failure',
+    data: {
+      reporter_name: 'Prof. Arthur Pendelton',
+      reporter_email: 'apendelton@campus.edu',
+      building: 'North Lecture Annex',
+      room_or_zone: 'Auditorium 101',
+      category_hint: 'HVAC',
+      urgency_hint: 'HIGH',
+      description:
+        'Air handling unit is blowing warm humid air and making a loud metallic rattle during morning classes.',
+    },
+  },
+];
+
+const EMPTY_FORM = {
+  reporter_name: '',
+  reporter_email: '',
+  building: '',
+  room_or_zone: '',
+  category_hint: 'PLUMBING',
+  urgency_hint: 'MEDIUM',
+  description: '',
+};
+
+export function ComplaintIntakeForm({ onSubmit, isSubmitting, errorMessage }) {
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [validationError, setValidationError] = useState('');
+
+  function updateField(field, value) {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    if (validationError) setValidationError('');
+  }
+
+  function applySample(sample) {
+    setForm(sample.data);
+    setValidationError('');
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    if (!form.reporter_name.trim() || !form.reporter_email.trim()) {
+      setValidationError('Reporter name and campus email are required.');
+      return;
+    }
+    if (!form.building.trim() || !form.room_or_zone.trim()) {
+      setValidationError('Building and room/zone are required.');
+      return;
+    }
+    if (form.description.trim().length < 10) {
+      setValidationError('Please enter at least 10 characters describing the facility issue.');
+      return;
+    }
+    await onSubmit(form);
+  }
+
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">Submit Campus Complaint</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            FixFlow will triage the complaint, run diagnostic lookups, and prepare a draft work order for your approval.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            Samples:
+          </span>
+          {SAMPLE_COMPLAINTS.map((sample) => (
+            <button
+              key={sample.label}
+              type="button"
+              onClick={() => applySample(sample)}
+              className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              {sample.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="reporter_name" className="block text-xs font-medium text-slate-700">
+              Reporter Name
+            </label>
+            <input
+              id="reporter_name"
+              type="text"
+              value={form.reporter_name}
+              onChange={(e) => updateField('reporter_name', e.target.value)}
+              placeholder="Dr. Maya Lin"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="reporter_email" className="block text-xs font-medium text-slate-700">
+              Reporter Email
+            </label>
+            <input
+              id="reporter_email"
+              type="email"
+              value={form.reporter_email}
+              onChange={(e) => updateField('reporter_email', e.target.value)}
+              placeholder="mlin@campus.edu"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="building" className="block text-xs font-medium text-slate-700">
+              Building
+            </label>
+            <input
+              id="building"
+              type="text"
+              value={form.building}
+              onChange={(e) => updateField('building', e.target.value)}
+              placeholder="Science Hall B"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="room_or_zone" className="block text-xs font-medium text-slate-700">
+              Room or Zone
+            </label>
+            <input
+              id="room_or_zone"
+              type="text"
+              value={form.room_or_zone}
+              onChange={(e) => updateField('room_or_zone', e.target.value)}
+              placeholder="Room 204 - Chemistry Lab"
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              required
+            />
+          </div>
+
+          <div>
+            <label htmlFor="category_hint" className="block text-xs font-medium text-slate-700">
+              Category Hint
+            </label>
+            <select
+              id="category_hint"
+              value={form.category_hint}
+              onChange={(e) => updateField('category_hint', e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+            >
+              {MAINTENANCE_CATEGORIES.map((cat) => (
+                <option key={cat.value} value={cat.value}>
+                  {cat.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="urgency_hint" className="block text-xs font-medium text-slate-700">
+              Urgency Hint
+            </label>
+            <select
+              id="urgency_hint"
+              value={form.urgency_hint}
+              onChange={(e) => updateField('urgency_hint', e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+            >
+              {PRIORITY_LEVELS.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="description" className="block text-xs font-medium text-slate-700">
+            Complaint Description
+          </label>
+          <textarea
+            id="description"
+            rows={4}
+            value={form.description}
+            onChange={(e) => updateField('description', e.target.value)}
+            placeholder="Describe the facility hazard, exact location, and any immediate safety impact..."
+            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+            required
+          />
+        </div>
+
+        {(validationError || errorMessage) && (
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
+          >
+            {validationError || errorMessage}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between pt-1">
+          <p className="text-xs text-slate-500">
+            No emails or external dispatches occur until you explicitly approve the draft work order.
+          </p>
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+            <span>{isSubmitting ? 'Starting Agent Run...' : 'Launch Agent Triage'}</span>
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
