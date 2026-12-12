@@ -3,6 +3,31 @@ from django.core.checks import Warning, register
 
 
 @register
+def check_production_configuration(app_configs, **kwargs):
+    """SEC-21: warn on insecure production configuration."""
+    errors = []
+    if settings.DEBUG:
+        return errors
+    if settings.SECRET_KEY in ("", "django-insecure-dev-only-change-me"):
+        errors.append(
+            Warning(
+                "DJANGO_SECRET_KEY is unset or uses the development fallback "
+                "while DEBUG is off. Set a long random secret.",
+                id="fixflow.W002",
+            )
+        )
+    if not settings.ALLOWED_HOSTS or "*" in settings.ALLOWED_HOSTS:
+        errors.append(
+            Warning(
+                "DJANGO_ALLOWED_HOSTS must list explicit hosts in production "
+                "(empty or '*' is not acceptable).",
+                id="fixflow.W003",
+            )
+        )
+    return errors
+
+
+@register
 def check_approval_endpoint_security(app_configs, **kwargs):
     """Warn when approval endpoints would be reachable without a token.
 

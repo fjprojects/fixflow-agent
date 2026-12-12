@@ -1,7 +1,9 @@
+from django.conf import settings
 from rest_framework import serializers
 
-from .enums import STATE_TO_STAGE, AgentState
+from .enums import STATE_TO_STAGE, AgentState, MaintenanceCategory
 from .models import AgentRun, Complaint, ToolExecution, WorkOrder
+from .services.roster import email_domain_allowed
 
 
 class ComplaintSerializer(serializers.ModelSerializer):
@@ -109,12 +111,25 @@ class ApproveOverridesSerializer(serializers.Serializer):
         "LOW", "MEDIUM", "HIGH", "EMERGENCY",
     ])
     title = serializers.CharField(required=False, min_length=3, max_length=300)
-    category = serializers.CharField(required=False, max_length=32)
+    # SEC-05: category is a real choice, never a free string.
+    category = serializers.ChoiceField(
+        required=False,
+        choices=[choice.value for choice in MaintenanceCategory],
+    )
     assigned_to_name = serializers.CharField(
         required=False, allow_blank=True, max_length=120
     )
     assigned_to_email = serializers.EmailField(required=False, allow_blank=True)
     safety_notes = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+
+    def validate_assigned_to_email(self, value):
+        # SEC-06: recipients are restricted to approved campus domains.
+        if value and not email_domain_allowed(value):
+            allowed = ", ".join(getattr(settings, "EMAIL_ALLOWED_DOMAINS", []))
+            raise serializers.ValidationError(
+                f"Recipient domain is not in the approved list ({allowed})."
+            )
+        return value
 
 
 class ApproveSerializer(serializers.Serializer):

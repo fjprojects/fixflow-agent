@@ -41,11 +41,11 @@ def search_existing_complaints(building, room_or_zone, exclude_complaint_id=None
     )
     if exclude_complaint_id:
         queryset = queryset.exclude(id=exclude_complaint_id)
+    # SEC-08: reporter email is PII - never persist it in tool traces.
     matches = [
         {
             "complaint_id": str(item.id),
             "created_at": item.created_at,
-            "reporter_email": item.reporter_email,
             "description_preview": (item.description or "")[:160],
         }
         for item in queryset.order_by("-created_at")[:10]
@@ -61,13 +61,16 @@ def check_open_work_orders(building, room_or_zone, exclude_run_id=None):
         {
             "work_order_id": str(item.id),
             "work_order_number": item.work_order_number,
+            "complaint_id": str(item.run.complaint_id),
             "title": item.title,
             "priority": item.priority,
             "created_at": item.created_at,
         }
         for item in WorkOrder.objects.filter(
             building__iexact=building, room_or_zone__iexact=room_or_zone
-        ).order_by("-created_at")[:10]
+        )
+        .select_related("run")
+        .order_by("-created_at")[:10]
     ]
     active_runs_qs = AgentRun.objects.filter(
         complaint__building__iexact=building,
@@ -76,7 +79,12 @@ def check_open_work_orders(building, room_or_zone, exclude_run_id=None):
     if exclude_run_id:
         active_runs_qs = active_runs_qs.exclude(id=exclude_run_id)
     active_runs = [
-        {"run_id": str(item.id), "state": item.state, "created_at": item.created_at.isoformat()}
+        {
+            "run_id": str(item.id),
+            "complaint_id": str(item.complaint_id),
+            "state": item.state,
+            "created_at": item.created_at.isoformat(),
+        }
         for item in active_runs_qs.order_by("-created_at")[:10]
     ]
     return {

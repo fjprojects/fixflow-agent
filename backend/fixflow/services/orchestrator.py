@@ -42,7 +42,7 @@ from ..models import (
 )
 from ..exceptions import ApiConflict
 from .clients import ExternalServiceError, GeminiPlanner, ResendClient
-from .roster import classify_complaint, extract_equipment, sla_for
+from .roster import classify_complaint, email_domain_allowed, extract_equipment, sla_for
 from .tools import TOOL_REGISTRY, execute_tool
 
 logger = logging.getLogger("fixflow.agent")
@@ -233,6 +233,72 @@ def _validate_tool_output(name, output):
     return output
 
 
+def _unique_duplicate_count(existing, open_orders):
+    """Count distinct prior incidents (SEC-23), not overlapping query hits.
+
+    The same incident appears as a prior complaint, its active run, and
+    its work order; unioning complaint IDs counts it once.
+    """
+    incident_ids = set()
+    for match in existing.get("matches") or []:
+        if match.get("complaint_id"):
+            incident_ids.add(match["complaint_id"])
+    for work_order in open_orders.get("work_orders") or []:
+        if work_order.get("complaint_id"):
+            incident_ids.add(work_order["complaint_id"])
+    for active_run in open_orders.get("active_runs") or []:
+        if active_run.get("complaint_id"):
+            incident_ids.add(active_run["complaint_id"])
+    return len(incident_ids)
+
+
+def _live_duplicate_incident_count(locked_run):
+    """Re-count duplicate incidents at approval time (SEC-23)."""
+    complaint = locked_run.complaint
+    incident_ids = set(
+        Complaint.objects.filter(
+            building__iexact=complaint.building,
+            room_or_zone__iexact=complaint.room_or_zone,
+        )
+        .exclude(pk=complaint.pk)
+        .values_list("id", flat=True)
+    )
+    for work_order in WorkOrder.objects.filter(
+        building__iexact=complaint.building,
+        room_or_zone__iexact=complaint.room_or_zone,
+    ).exclude(run=locked_run):
+        incident_ids.add(work_order.run.complaint_id)
+    return len(incident_ids)
+
+
+def _recipient_error(preview):
+    """SEC-06 dispatch guard: approved domains + recipient caps."""
+    to_list = preview.get("to") or []
+    cc_list = preview.get("cc") or []
+    if len(to_list) > 5 or len(cc_list) > 5:
+        return "Recipient count exceeds the approved maximum."
+    for address in [*to_list, *cc_list]:
+        if not email_domain_allowed(address):
+            return f"Recipient {address} is outside the approved campus domains."
+    return ""
+
+
+def _persist_outcome(work_order_pk, delivery_pk, *, status, provider_id=None, error="", attempts=None):
+    """Persist WO + delivery outcome in one transaction (SEC-25)."""
+    with transaction.atomic():
+        wo_values = {"email_status": status}
+        if provider_id:
+            wo_values["provider_message_id"] = provider_id
+        WorkOrder.objects.filter(pk=work_order_pk).update(**wo_values)
+        delivery_values = {"status": status, "error_message": error or ""}
+        if provider_id:
+            delivery_values["provider_message_id"] = provider_id
+            delivery_values["sent_at"] = timezone.now()
+        if attempts is not None:
+            delivery_values["attempts"] = attempts
+        EmailDelivery.objects.filter(pk=delivery_pk).update(**delivery_values)
+
+
 def _require_state(locked, expected):
     """Authoritative in-transaction state check (after the row lock)."""
     if locked.state != expected:
@@ -257,7 +323,12 @@ def _fail_run(run, exc):
 def build_email_preview(draft, reporter_email):
     """Deterministic email preview (never authored by the LLM)."""
     to = [draft["assigned_to_email"]] if draft.get("assigned_to_email") else []
-    cc = [reporter_email] if reporter_email else []
+    # SEC-06: only cc the reporter when their domain is approved.
+    cc = (
+        [reporter_email]
+        if reporter_email and email_domain_allowed(reporter_email)
+        else []
+    )
     subject = (
         f"[{draft['priority']}] Work Order Draft: {draft['building']} - "
         f"{draft['room_or_zone']}"
@@ -373,9 +444,7 @@ def run_agent(run):
         existing = outputs["search_existing_complaints"]
         open_orders = outputs["check_open_work_orders"]
         technician = outputs["find_on_call_technician"]
-        duplicate_matches = int(existing.get("match_count") or 0) + int(
-            open_orders.get("open_matches") or 0
-        )
+        duplicate_matches = _unique_duplicate_count(existing, open_orders)
 
         # --- Draft synthesis (deterministic fields win over LLM text) ---
         run.state = AgentState.DRAFT_READY
@@ -556,6 +625,20 @@ def execute_approved_run(run, *, approved_by, send_email, overrides, operator_no
         # that lost the race sees the winner's state here and gets a 409,
         # never a second work order/email.
         _require_state(locked, AgentState.AWAITING_APPROVAL)
+        # SEC-23 live recheck: a duplicate created after planning still
+        # needs an explicit justification (view enforces the common case
+        # with a 400; this covers the race with a 409).
+        if _live_duplicate_incident_count(locked) > 0 and not (
+            operator_notes or ""
+        ).strip():
+            raise ApiConflict(
+                detail=(
+                    "Duplicate work order(s) already exist for this location; "
+                    "approving requires an explicit override reason in operator_notes."
+                ),
+                current_state=locked.state,
+                expected_state=str(AgentState.AWAITING_APPROVAL.value),
+            )
         draft = dict(locked.draft_work_order or {})
         for key in ("priority", "assigned_to_name", "assigned_to_email", "safety_notes",
                     "title", "category"):
@@ -611,45 +694,53 @@ def execute_approved_run(run, *, approved_by, send_email, overrides, operator_no
     preview = dict(run.email_preview or {})
     email_error = ""
     if send_email:
-        client = ResendClient()
-        try:
-            provider_id = client.send(
-                to=preview.get("to") or [],
-                cc=preview.get("cc") or [],
-                subject=preview.get("subject", ""),
-                body_text=preview.get("body_text", ""),
-                idempotency_key=f"fixflow-run-{run_pk}",
-            )
-        except ExternalServiceError as exc:
-            email_error = str(exc)[:500]
+        recipient_error = _recipient_error(preview)
+        if recipient_error:
+            email_error = recipient_error
             preview["status"] = EmailDispatchStatus.FAILED.value
-            WorkOrder.objects.filter(pk=work_order_pk).update(
-                email_status=EmailDispatchStatus.FAILED.value
+            _persist_outcome(
+                work_order_pk, delivery_pk,
+                status=EmailDispatchStatus.FAILED.value,
+                error=email_error, attempts=1,
             )
-            EmailDelivery.objects.filter(pk=delivery_pk).update(
-                status=EmailDispatchStatus.FAILED.value, error_message=email_error, attempts=1
-            )
-            logger.error("email dispatch failed run_id=%s", run_pk)
+            logger.error("email dispatch blocked by recipient policy run_id=%s", run_pk)
         else:
-            preview["status"] = EmailDispatchStatus.SENT.value
-            preview["provider_message_id"] = provider_id
-            preview["sent_at"] = now_iso()
-            WorkOrder.objects.filter(pk=work_order_pk).update(
-                email_status=EmailDispatchStatus.SENT.value,
-                provider_message_id=provider_id,
-            )
-            EmailDelivery.objects.filter(pk=delivery_pk).update(
-                status=EmailDispatchStatus.SENT.value,
-                provider_message_id=provider_id,
-                attempts=1,
-                sent_at=timezone.now(),
-            )
-            logger.info("email dispatched run_id=%s provider_id_present=%s", run_pk, bool(provider_id))
+            try:
+                provider_id = ResendClient().send(
+                    to=preview.get("to") or [],
+                    cc=preview.get("cc") or [],
+                    subject=preview.get("subject", ""),
+                    body_text=preview.get("body_text", ""),
+                    idempotency_key=f"fixflow-run-{run_pk}",
+                )
+            except ExternalServiceError as exc:
+                email_error = str(exc)[:500]
+                preview["status"] = EmailDispatchStatus.FAILED.value
+                _persist_outcome(
+                    work_order_pk, delivery_pk,
+                    status=EmailDispatchStatus.FAILED.value,
+                    error=email_error, attempts=1,
+                )
+                logger.error("email dispatch failed run_id=%s", run_pk)
+            else:
+                preview["status"] = EmailDispatchStatus.SENT.value
+                preview["provider_message_id"] = provider_id
+                preview["sent_at"] = now_iso()
+                _persist_outcome(
+                    work_order_pk, delivery_pk,
+                    status=EmailDispatchStatus.SENT.value,
+                    provider_id=provider_id, attempts=1,
+                )
+                logger.info("email dispatched run_id=%s provider_id_present=%s", run_pk, bool(provider_id))
     else:
         preview["status"] = EmailDispatchStatus.SKIPPED_BY_USER.value
-        WorkOrder.objects.filter(pk=work_order_pk).update(
-            email_status=EmailDispatchStatus.SKIPPED_BY_USER.value
-        )
+        with transaction.atomic():
+            WorkOrder.objects.filter(pk=work_order_pk).update(
+                email_status=EmailDispatchStatus.SKIPPED_BY_USER.value
+            )
+            EmailDelivery.objects.filter(pk=delivery_pk).update(
+                status=EmailDispatchStatus.SKIPPED_BY_USER.value
+            )
 
     return _finalize_verification(
         run,
@@ -784,31 +875,26 @@ def _finalize_verification(run, work_order_pk, *, send_email_authorized, preview
 def retry_notification(run):
     """Notification-only retry for a FAILED run whose work order exists
     and whose email dispatch failed. Never creates/deletes a work order;
-    reuses the stored preview and the same Resend idempotency key."""
+    reuses the stored preview and the same Resend idempotency key.
+
+    SEC-25 protections:
+    * Reconciliation first: if a provider message id is already recorded
+      on either row (crash between send and update), sync the other row
+      and finalize WITHOUT sending again.
+    * Claim mutual exclusion: the retry claims the delivery
+      (status=sending + claimed_at) inside the row-locked transaction;
+      a concurrent retry gets 409 instead of double-sending. A claim
+      older than 60s is considered stale (crashed attempt) and retaken.
+    """
+    import datetime as _dt
+
+    reconciled_preview = None
     with transaction.atomic():
         locked = AgentRun.objects.select_for_update().get(pk=run.pk)
         work_order = WorkOrder.objects.filter(run=locked).first()
         if work_order is None:
             raise ApiConflict(
                 detail="No persisted work order exists to retry a notification for.",
-                current_state=locked.state,
-                expected_state=str(AgentState.FAILED),
-            )
-        if work_order.email_status != EmailDispatchStatus.FAILED.value:
-            raise ApiConflict(
-                detail=(
-                    "Notification retry is only available when the previous "
-                    "email dispatch failed."
-                ),
-                current_state=locked.state,
-                expected_state=str(AgentState.FAILED),
-            )
-        authorized = Approval.objects.filter(
-            run=locked, decision="APPROVED", send_email_authorized=True
-        ).exists()
-        if not authorized:
-            raise ApiConflict(
-                detail="Email dispatch was not authorized for this run.",
                 current_state=locked.state,
                 expected_state=str(AgentState.FAILED),
             )
@@ -827,48 +913,120 @@ def retry_notification(run):
                 subject=(locked.email_preview or {}).get("subject", ""),
                 body_text=(locked.email_preview or {}).get("body_text", ""),
             )
-        preview = dict(locked.email_preview or {})
         work_order_pk = work_order.pk
         delivery_pk = delivery.pk
-        attempts_before = int(delivery.attempts or 0)
-        locked.state = AgentState.VERIFYING
-        locked.save(update_fields=["state", "updated_at"])
+
+        # --- Reconciliation: provider already accepted this email ---
+        provider_id = delivery.provider_message_id or work_order.provider_message_id
+        if provider_id:
+            _persist_outcome(
+                work_order_pk, delivery_pk,
+                status=EmailDispatchStatus.SENT.value,
+                provider_id=provider_id,
+                attempts=int(delivery.attempts or 0) or 1,
+            )
+            reconciled_preview = dict(locked.email_preview or {})
+            reconciled_preview["status"] = EmailDispatchStatus.SENT.value
+            reconciled_preview["provider_message_id"] = provider_id
+            reconciled_preview["sent_at"] = (
+                reconciled_preview.get("sent_at")
+                or (delivery.sent_at.strftime("%Y-%m-%dT%H:%M:%SZ") if delivery.sent_at else now_iso())
+            )
+            logger.info(
+                "notification retry reconciled already-sent delivery run_id=%s", locked.pk
+            )
+
+        if reconciled_preview is None:
+            if work_order.email_status != EmailDispatchStatus.FAILED.value:
+                raise ApiConflict(
+                    detail=(
+                        "Notification retry is only available when the previous "
+                        "email dispatch failed."
+                    ),
+                    current_state=locked.state,
+                    expected_state=str(AgentState.FAILED),
+                )
+            authorized = Approval.objects.filter(
+                run=locked, decision="APPROVED", send_email_authorized=True
+            ).exists()
+            if not authorized:
+                raise ApiConflict(
+                    detail="Email dispatch was not authorized for this run.",
+                    current_state=locked.state,
+                    expected_state=str(AgentState.FAILED),
+                )
+            # --- Claim: one in-flight retry at a time ---
+            now = timezone.now()
+            if (
+                delivery.status == "sending"
+                and delivery.claimed_at is not None
+                and (now - delivery.claimed_at) < _dt.timedelta(seconds=60)
+            ):
+                raise ApiConflict(
+                    detail="A notification retry is already in progress for this run.",
+                    current_state=locked.state,
+                    expected_state=str(AgentState.FAILED.value),
+                )
+            delivery.status = "sending"
+            delivery.claimed_at = now
+            delivery.attempts = int(delivery.attempts or 0) + 1
+            delivery.save(update_fields=["status", "claimed_at", "attempts"])
+            attempt_number = delivery.attempts
+            preview = dict(locked.email_preview or {})
+            locked.state = AgentState.VERIFYING
+            locked.save(update_fields=["state", "updated_at"])
+
+    if reconciled_preview is not None:
+        return _finalize_verification(
+            run,
+            work_order_pk,
+            send_email_authorized=True,
+            preview=reconciled_preview,
+            email_error="",
+        )
 
     email_error = ""
-    try:
-        provider_id = ResendClient().send(
-            to=preview.get("to") or [],
-            cc=preview.get("cc") or [],
-            subject=preview.get("subject", ""),
-            body_text=preview.get("body_text", ""),
-            idempotency_key=f"fixflow-run-{run.pk}",
-        )
-    except ExternalServiceError as exc:
-        email_error = str(exc)[:500]
+    recipient_error = _recipient_error(preview)
+    if recipient_error:
+        email_error = recipient_error
         preview["status"] = EmailDispatchStatus.FAILED.value
         preview["provider_message_id"] = None
-        EmailDelivery.objects.filter(pk=delivery_pk).update(
-            status=EmailDispatchStatus.FAILED.value,
-            error_message=email_error,
-            attempts=attempts_before + 1,
+        _persist_outcome(
+            work_order_pk, delivery_pk,
+            status=EmailDispatchStatus.FAILED.value, error=email_error,
         )
-        logger.error("notification retry failed run_id=%s attempt=%s", run.pk, attempts_before + 1)
+        logger.error("notification retry blocked by recipient policy run_id=%s", run.pk)
     else:
-        preview["status"] = EmailDispatchStatus.SENT.value
-        preview["provider_message_id"] = provider_id
-        preview["sent_at"] = now_iso()
-        WorkOrder.objects.filter(pk=work_order_pk).update(
-            email_status=EmailDispatchStatus.SENT.value,
-            provider_message_id=provider_id,
-        )
-        EmailDelivery.objects.filter(pk=delivery_pk).update(
-            status=EmailDispatchStatus.SENT.value,
-            provider_message_id=provider_id,
-            attempts=attempts_before + 1,
-            error_message="",
-            sent_at=timezone.now(),
-        )
-        logger.info("notification retry sent run_id=%s attempt=%s", run.pk, attempts_before + 1)
+        try:
+            provider_id = ResendClient().send(
+                to=preview.get("to") or [],
+                cc=preview.get("cc") or [],
+                subject=preview.get("subject", ""),
+                body_text=preview.get("body_text", ""),
+                idempotency_key=f"fixflow-run-{run.pk}",
+            )
+        except ExternalServiceError as exc:
+            email_error = str(exc)[:500]
+            preview["status"] = EmailDispatchStatus.FAILED.value
+            preview["provider_message_id"] = None
+            _persist_outcome(
+                work_order_pk, delivery_pk,
+                status=EmailDispatchStatus.FAILED.value, error=email_error,
+            )
+            logger.error(
+                "notification retry failed run_id=%s attempt=%s", run.pk, attempt_number
+            )
+        else:
+            preview["status"] = EmailDispatchStatus.SENT.value
+            preview["provider_message_id"] = provider_id
+            preview["sent_at"] = now_iso()
+            _persist_outcome(
+                work_order_pk, delivery_pk,
+                status=EmailDispatchStatus.SENT.value, provider_id=provider_id,
+            )
+            logger.info(
+                "notification retry sent run_id=%s attempt=%s", run.pk, attempt_number
+            )
 
     return _finalize_verification(
         run,

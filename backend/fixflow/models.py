@@ -153,6 +153,9 @@ class EmailDelivery(models.Model):
     provider_message_id = models.CharField(max_length=120, null=True, blank=True)
     error_message = models.TextField(blank=True, default="")
     attempts = models.PositiveIntegerField(default=0)
+    # Claim timestamp for notification-retry mutual exclusion (SEC-25):
+    # a fresh "sending" claim blocks concurrent retries from double-sending.
+    claimed_at = models.DateTimeField(null=True, blank=True)
     sent_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

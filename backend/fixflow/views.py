@@ -21,7 +21,9 @@ from .serializers import (
     RejectSerializer,
     WorkOrderSerializer,
 )
+from .permissions import IsAuthenticatedIfRequired, is_operator, scope_complaints_for_user
 from .services import orchestrator
+from .throttles import ApprovalThrottle, IntakeThrottle
 
 logger = logging.getLogger("fixflow.api")
 
@@ -58,6 +60,8 @@ def _invalid_transition(run, expected):
 
 
 class HealthView(APIView):
+    permission_classes = []
+
     def get(self, request):
         try:
             with connection.cursor() as cursor:
@@ -85,6 +89,16 @@ class HealthView(APIView):
 
 class ComplaintViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, viewsets.GenericViewSet):
     queryset = Complaint.objects.prefetch_related("agent_runs").all()
+    permission_classes = [IsAuthenticatedIfRequired]
+
+    def get_throttles(self):
+        if self.action == "create":
+            return [IntakeThrottle()]
+        return super().get_throttles()
+
+    def get_queryset(self):
+        # Object-level scoping: authenticated reporters see only their own.
+        return scope_complaints_for_user(super().get_queryset(), self.request.user)
 
     def get_serializer_class(self):
         if self.action == "list":
@@ -94,6 +108,15 @@ class ComplaintViewSet(mixins.CreateModelMixin, mixins.ListModelMixin, viewsets.
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        if getattr(settings, "REQUIRE_AUTH", False) and request.user.is_authenticated:
+            # Authenticated creation is bound to the caller's identity:
+            # you cannot file a complaint as someone else's email.
+            if serializer.validated_data["reporter_email"].lower() != (
+                request.user.email or ""
+            ).lower():
+                raise ApiForbidden(
+                    "reporter_email must match the authenticated user's email."
+                )
         complaint = serializer.save()
         run = AgentRun.objects.create(complaint=complaint, state=AgentState.RECEIVED)
         logger.info("complaint received complaint_id=%s run_id=%s", complaint.id, run.id)
@@ -128,6 +151,19 @@ class AgentRunViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     queryset = AgentRun.objects.select_related("complaint").all()
     serializer_class = AgentRunSerializer
     lookup_field = "pk"
+    permission_classes = [IsAuthenticatedIfRequired]
+
+    def get_throttles(self):
+        if self.action in ("approve", "reject", "retry_notification", "retry"):
+            return [ApprovalThrottle()]
+        return super().get_throttles()
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        user = self.request.user
+        if user and user.is_authenticated and not is_operator(user):
+            queryset = queryset.filter(complaint__reporter_email__iexact=user.email)
+        return queryset
 
     def retrieve(self, request, *args, **kwargs):
         return Response(AgentRunSerializer(self.get_object()).data)
@@ -153,6 +189,35 @@ class AgentRunViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
 
         if run.state != AgentState.AWAITING_APPROVAL:
             raise _invalid_transition(run, AgentState.AWAITING_APPROVAL)
+
+        # SEC-23/SEC-06: explicit reasons are required before approving a
+        # genuinely duplicated work order, and before changing the email
+        # recipient away from the roster assignee.
+        draft = run.draft_work_order or {}
+        operator_notes = (data.get("operator_notes") or "").strip()
+        notes_errors = []
+        if int(draft.get("duplicate_matches") or 0) > 0 and not operator_notes:
+            notes_errors.append(
+                "This draft duplicates an existing complaint/work order; "
+                "an explicit override reason in operator_notes is required to approve it."
+            )
+        override_email = (data.get("overrides") or {}).get("assigned_to_email")
+        if (
+            override_email
+            and override_email.lower() != (draft.get("assigned_to_email") or "").lower()
+            and not operator_notes
+        ):
+            notes_errors.append(
+                "Changing the assigned technician email requires an explicit "
+                "reason in operator_notes."
+            )
+        if notes_errors:
+            return error_response(
+                status.HTTP_400_BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "Explicit operator justification is required for this approval.",
+                {"operator_notes": notes_errors},
+            )
 
         updated = orchestrator.execute_approved_run(
             run,
@@ -231,3 +296,13 @@ class AgentRunViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
 class WorkOrderViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     queryset = WorkOrder.objects.select_related("run").all()
     serializer_class = WorkOrderSerializer
+    permission_classes = [IsAuthenticatedIfRequired]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        user = self.request.user
+        if user and user.is_authenticated and not is_operator(user):
+            queryset = queryset.filter(
+                run__complaint__reporter_email__iexact=user.email
+            )
+        return queryset

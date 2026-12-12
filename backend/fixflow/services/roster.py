@@ -8,7 +8,18 @@ priority relative to the reporter's hint, never downgrades it.
 
 import re
 
+from django.conf import settings
+
 from ..enums import MaintenanceCategory, PriorityLevel, PRIORITY_ORDER, SLA_BY_PRIORITY
+
+
+def email_domain_allowed(email):
+    """True when the recipient is at an approved campus domain (SEC-06)."""
+    if not email or "@" not in email:
+        return False
+    domain = email.rsplit("@", 1)[-1].strip().lower()
+    allowed = getattr(settings, "EMAIL_ALLOWED_DOMAINS", ["campus.edu"])
+    return domain in [item.lower() for item in allowed]
 
 # category -> (technician name, technician email)
 TRADE_ROSTER = {

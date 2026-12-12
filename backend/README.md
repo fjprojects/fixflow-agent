@@ -25,6 +25,39 @@ startup. Without `GEMINI_API_KEY` the deterministic English/Malayalam
 classifier plans the run; without `RESEND_API_KEY` an approved email
 dispatch fails honestly (see Verification below) — never faked as sent.
 
+**Secure defaults:** `DJANGO_DEBUG` defaults to **false**. With DEBUG
+off the server refuses to start without a real `DJANGO_SECRET_KEY`,
+requires explicit `DJANGO_ALLOWED_HOSTS`, enables HTTPS/hardening flags,
+requires authentication on complaint/run/work-order endpoints
+(`FIXFLOW_REQUIRE_AUTH`, on by default outside DEBUG), and refuses
+approval actions unless `APPROVAL_API_TOKEN` is set. Copying
+`.env.example` (DEBUG=true) is the local-demo configuration only.
+
+### Authentication & authorization
+
+- Create users with `python manage.py createsuperuser` (staff users are
+  operators who see everything; regular users are reporters).
+- Issue tokens with `python manage.py drf_create_token <username>` and
+  send `Authorization: Token <key>` (session auth also works, with CSRF).
+- Regular users only see their own complaints/runs/work orders
+  (object-level scoping by `reporter_email == user.email`), and
+  authenticated creation must use their own email as `reporter_email`.
+- Approval actions additionally require `X-Approval-Token:
+  <APPROVAL_API_TOKEN>` whenever that env var is set (mandatory in
+  production). **Frontend note:** the current frontend does not yet send
+  either header (SEC-20) — production deployments need that client
+  change; the backend enforces both today.
+
+### Abuse controls
+
+- Recipients are restricted to `EMAIL_ALLOWED_DOMAINS` (default
+  `campus.edu`); changing the roster assignee needs an operator reason.
+- Intake and approval actions are rate-limited per user/IP
+  (`FIXFLOW_INTAKE_RATE` / `FIXFLOW_APPROVAL_RATE`, default 100/hour).
+- Approving a work order that duplicates an existing incident
+  (counted once per distinct prior complaint) requires an explicit
+  override reason in `operator_notes`.
+
 Frontend (separate folder, not modified by the backend work):
 with `VITE_USE_MOCK_API=false` the React app talks to this API at
 `VITE_API_BASE_URL=http://localhost:8000/api/v1`.
@@ -35,13 +68,15 @@ with `VITE_USE_MOCK_API=false` the React app talks to this API at
 python manage.py test fixflow.tests
 ```
 
-54 tests (2 live-integration tests skip by default). All external
-services are mocked in automated tests; no real email is sent and no
-real Gemini call is made. Real-credential checks can be enabled
-manually (see `fixflow/tests/test_live_integrations.py`): set
+70 tests (2 live-integration tests and 1 PostgreSQL-only concurrency
+test skip by default). All external services are mocked in automated
+tests; no real email is sent and no real Gemini call is made.
+Real-credential checks can be enabled manually (see
+`fixflow/tests/test_live_integrations.py`): set
 `FIXFLOW_RUN_LIVE_INTEGRATION_TESTS=1` plus real keys — the Resend live
 test additionally requires `RESEND_TEST_RECIPIENT` and must never run
-in CI.
+in CI. The simultaneous-approval race test enables itself only when
+`DATABASE_URL` points at PostgreSQL (SQLite has no row locks).
 
 ## Agent behaviour
 
@@ -88,7 +123,18 @@ in CI.
   reference data, not seeded admin tables.
 - SQLite is the local-dev database (row-lock semantics are a no-op
   there); production concurrency guarantees rely on PostgreSQL
-  `select_for_update` via `DATABASE_URL`.
+  `select_for_update` via `DATABASE_URL` (the simultaneous-start race
+  test is gated to PostgreSQL and skips on SQLite).
+- The frontend does not yet send `Authorization` / `X-Approval-Token`
+  headers (SEC-20 client gap): with production settings the API
+  correctly refuses unauthenticated calls, so a public deployment via
+  the current frontend requires the demo configuration or that client
+  change. Never deploy the demo configuration publicly.
+- Production checklist: `DJANGO_DEBUG=false`, real `DJANGO_SECRET_KEY`,
+  explicit `DJANGO_ALLOWED_HOSTS`, `APPROVAL_API_TOKEN` set,
+  `DATABASE_URL` (Postgres), `CORS_ALLOWED_ORIGINS` for the deployed
+  frontend origin, TLS termination in front (redirects/HSTS on). Verify
+  with `python manage.py check --deploy`.
 
 ## Layout
 

@@ -14,8 +14,10 @@ Resend is mocked - no real email is ever sent.
 """
 
 import threading
+import unittest
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import TransactionTestCase, override_settings
 from rest_framework.test import APIClient
 
@@ -76,3 +78,59 @@ class ConcurrentApprovalTests(TransactionTestCase):
         work_order = WorkOrder.objects.get()
         self.assertEqual(work_order.email_status, "sent")
         self.assertEqual(work_order.provider_message_id, "re_concurrent_winner")
+
+
+@unittest.skipUnless(
+    connection.vendor == "postgresql",
+    "Simultaneous-start race needs PostgreSQL row locks "
+    "(select_for_update); SQLite cannot stage it. "
+    "Run with DATABASE_URL pointing at PostgreSQL to enable.",
+)
+@override_settings(GEMINI_API_KEY="", RESEND_API_KEY="test-key")
+class PostgresqlSimultaneousApprovalTests(TransactionTestCase):
+    """True barrier-start race, only meaningful on PostgreSQL where
+    select_for_update serializes the two approval transactions and the
+    loser's in-transaction state re-check sees COMPLETED/EXECUTING."""
+
+    def test_simultaneous_approve_different_keys_creates_one_work_order(self):
+        client = APIClient()
+        run_id = create_run(client).json()["agent_run"]["id"]
+
+        barrier = threading.Barrier(2)
+        results = []
+        errors = []
+        send_count = {"n": 0}
+        send_lock = threading.Lock()
+
+        def fake_send(self_client, **kwargs):
+            with send_lock:
+                send_count["n"] += 1
+            return "re_pg_winner"
+
+        def worker(key):
+            thread_client = APIClient()
+            try:
+                barrier.wait(timeout=10)
+                response = thread_client.post(
+                    f"/api/v1/agent-runs/{run_id}/approve/",
+                    approve_payload(send_email=True),
+                    format="json",
+                    HTTP_IDEMPOTENCY_KEY=key,
+                )
+                results.append(response.status_code)
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        with patch("fixflow.services.orchestrator.ResendClient.send", fake_send):
+            threads = [
+                threading.Thread(target=worker, args=(f"pg-key-{i}",)) for i in range(2)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+
+        self.assertFalse(errors, f"worker threads raised: {errors}")
+        self.assertEqual(sorted(results), [200, 409], results)
+        self.assertEqual(WorkOrder.objects.count(), 1)
+        self.assertEqual(send_count["n"], 1)

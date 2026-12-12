@@ -5,8 +5,11 @@ Without DATABASE_URL the app runs on local SQLite; with it, on
 Supabase/PostgreSQL.
 """
 import os
+import sys
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlparse
+
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -34,9 +37,45 @@ def env_list(name, default=""):
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "django-insecure-dev-only-change-me")
-DEBUG = env_bool("DJANGO_DEBUG", True)
-ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "*") or ["*"]
+# Secure-by-default (SEC-21): DEBUG defaults to False; the insecure dev
+# secret fallback and open access exist only for DEBUG/test runs. The
+# Django test runner flips DEBUG later, so startup-captured flags below
+# use RUNNING_TESTS to keep the local test suite usable without weakening
+# any real deployment path (runserver/gunicorn never match "test").
+RUNNING_TESTS = "test" in sys.argv
+
+DEBUG = env_bool("DJANGO_DEBUG", False)
+
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    if DEBUG or RUNNING_TESTS:
+        SECRET_KEY = "django-insecure-dev-only-change-me"
+    else:
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be set when DJANGO_DEBUG=false "
+            "(refusing to start with the insecure development fallback)."
+        )
+
+ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "")
+if not ALLOWED_HOSTS and DEBUG:
+    ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+
+# Authentication is required by default outside DEBUG/test runs
+# (FIXFLOW_REQUIRE_AUTH overrides). See fixflow.permissions.
+REQUIRE_AUTH = env_bool(
+    "FIXFLOW_REQUIRE_AUTH", (not DEBUG) and not RUNNING_TESTS
+)
+
+# HTTPS / header hardening (SEC-15): on whenever DEBUG is off
+# (exempting the test runner, whose client speaks plain HTTP).
+_HARDEN = (not DEBUG) and not RUNNING_TESTS
+SECURE_SSL_REDIRECT = env_bool("DJANGO_SSL_REDIRECT", _HARDEN)
+SESSION_COOKIE_SECURE = env_bool("DJANGO_COOKIE_SECURE", _HARDEN)
+CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_HSTS_SECONDS = env_int("DJANGO_HSTS_SECONDS", 0 if DEBUG else 31536000)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = SECURE_HSTS_SECONDS > 0
+X_FRAME_OPTIONS = "DENY"
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -47,6 +86,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     "corsheaders",
     "rest_framework",
+    "rest_framework.authtoken",
     "fixflow",
 ]
 
@@ -58,6 +98,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
 ROOT_URLCONF = "config.urls"
@@ -128,8 +169,20 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],
     "DEFAULT_PARSER_CLASSES": ["rest_framework.parsers.JSONParser"],
-    "DEFAULT_AUTHENTICATION_CLASSES": [],
+    # Token (per-user, `manage.py drf_create_token`) + session auth.
+    # The default permission below still allows DEBUG/test demos; every
+    # viewset opts into IsAuthenticatedIfRequired (SEC-02), and in
+    # production REQUIRE_AUTH makes authentication mandatory.
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.TokenAuthentication",
+        "rest_framework.authentication.SessionAuthentication",
+    ],
     "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.AllowAny"],
+    "DEFAULT_THROTTLE_RATES": {
+        # SEC-22 intake (Gemini spend) and SEC-06 approval (email spend).
+        "intake": os.environ.get("FIXFLOW_INTAKE_RATE", "100/hour"),
+        "approval": os.environ.get("FIXFLOW_APPROVAL_RATE", "100/hour"),
+    },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
     "PAGE_SIZE": 25,
     "EXCEPTION_HANDLER": "fixflow.exceptions.exception_handler",
@@ -171,7 +224,16 @@ RESEND_MAX_RETRIES = env_int("RESEND_MAX_RETRIES", 2)
 # startup (tests flip DEBUG later) and defaults to DEBUG, overridable with
 # FIXFLOW_ALLOW_OPEN_APPROVAL_ENDPOINTS=true for local demos only.
 APPROVAL_API_TOKEN = os.environ.get("APPROVAL_API_TOKEN", "").strip()
-APPROVAL_OPEN_ALLOWED = env_bool("FIXFLOW_ALLOW_OPEN_APPROVAL_ENDPOINTS", DEBUG)
+APPROVAL_OPEN_ALLOWED = env_bool(
+    "FIXFLOW_ALLOW_OPEN_APPROVAL_ENDPOINTS", DEBUG or RUNNING_TESTS
+)
+
+# Technician/reporter email recipients must be at an approved campus
+# domain (SEC-06). Comma-separated, matched case-insensitively.
+EMAIL_ALLOWED_DOMAINS = [
+    domain.lower()
+    for domain in env_list("EMAIL_ALLOWED_DOMAINS", "campus.edu")
+]
 
 # --- Logging --------------------------------------------------------------
 LOGGING = {
