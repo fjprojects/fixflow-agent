@@ -19,7 +19,7 @@ Design rules enforced here:
 
 import logging
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from ..enums import (
@@ -40,7 +40,7 @@ from ..models import (
     ToolExecution,
     WorkOrder,
 )
-from ..exceptions import ApiConflict
+from ..exceptions import ApiConflict, ApiDuplicate
 from .clients import ExternalServiceError, GeminiPlanner, ResendClient
 from .roster import classify_complaint, email_domain_allowed, extract_equipment, sla_for
 from .tools import TOOL_REGISTRY, execute_tool
@@ -233,42 +233,140 @@ def _validate_tool_output(name, output):
     return output
 
 
-def _unique_duplicate_count(existing, open_orders):
+def _unique_duplicate_count(existing, open_orders, category=None):
     """Count distinct prior incidents (SEC-23), not overlapping query hits.
 
     The same incident appears as a prior complaint, its active run, and
-    its work order; unioning complaint IDs counts it once.
+    its work order; unioning complaint IDs counts it once. When a
+    category is given, only same-category incidents count - a different
+    trade's issue in the same room is a false positive, not a duplicate.
+    Returns (count, incident_complaint_ids).
     """
     incident_ids = set()
+
+    def _add(entry):
+        if not entry.get("complaint_id"):
+            return
+        entry_category = entry.get("category")
+        if category and entry_category and entry_category != category:
+            return
+        incident_ids.add(entry["complaint_id"])
+
     for match in existing.get("matches") or []:
-        if match.get("complaint_id"):
-            incident_ids.add(match["complaint_id"])
+        _add(match)
     for work_order in open_orders.get("work_orders") or []:
-        if work_order.get("complaint_id"):
-            incident_ids.add(work_order["complaint_id"])
+        _add(work_order)
     for active_run in open_orders.get("active_runs") or []:
-        if active_run.get("complaint_id"):
-            incident_ids.add(active_run["complaint_id"])
-    return len(incident_ids)
+        _add(active_run)
+    return len(incident_ids), incident_ids
 
 
-def _live_duplicate_incident_count(locked_run):
-    """Re-count duplicate incidents at approval time (SEC-23)."""
+def _run_category(run):
+    return (
+        (run.draft_work_order or {}).get("category")
+        or (run.extracted or {}).get("category")
+        or run.complaint.category_hint
+    )
+
+
+ACTIVE_RUN_STATES = [
+    AgentState.RECEIVED,
+    AgentState.PLANNING,
+    AgentState.EXECUTING_TOOLS,
+    AgentState.DRAFT_READY,
+    AgentState.AWAITING_APPROVAL,
+    AgentState.EXECUTING,
+    AgentState.VERIFYING,
+]
+
+
+def _work_order_match_dict(work_order):
+    return {
+        "work_order_id": str(work_order.pk),
+        "work_order_number": work_order.work_order_number,
+        "status": work_order.status,
+        "email_status": work_order.email_status,
+        "category": work_order.category,
+        "priority": work_order.priority,
+        "building": work_order.building,
+        "room_or_zone": work_order.room_or_zone,
+        "complaint_id": str(work_order.run.complaint_id),
+        "created_at": work_order.created_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def _live_duplicate_check(locked_run, category):
+    """Authoritative duplicate check at approval time (SEC-23).
+
+    An unresolved duplicate incident is a distinct prior complaint with
+    the same building + room + category that either already produced a
+    work order, or has an earlier still-active run. Returns
+    (count, matched_work_orders, incident_complaint_ids).
+    """
     complaint = locked_run.complaint
-    incident_ids = set(
-        Complaint.objects.filter(
+    matched = []
+    incident_ids = set()
+    for work_order in (
+        WorkOrder.objects.filter(
+            building__iexact=complaint.building,
+            room_or_zone__iexact=complaint.room_or_zone,
+            category=category,
+        )
+        .exclude(run=locked_run)
+        .select_related("run")
+        .order_by("-created_at")
+    ):
+        incident_ids.add(work_order.run.complaint_id)
+        matched.append(_work_order_match_dict(work_order))
+    for other_run in (
+        AgentRun.objects.filter(
+            complaint__building__iexact=complaint.building,
+            complaint__room_or_zone__iexact=complaint.room_or_zone,
+            state__in=ACTIVE_RUN_STATES,
+        )
+        .exclude(pk=locked_run.pk)
+        .select_related("complaint")
+    ):
+        # Earlier complaints win priority; a later duplicate must not
+        # block the original incident's approval.
+        if other_run.complaint.created_at >= complaint.created_at:
+            continue
+        if _run_category(other_run) == category:
+            incident_ids.add(other_run.complaint_id)
+    return len(incident_ids), matched, incident_ids
+
+
+def _lock_duplicate_scope(locked_run, category):
+    """Serialize approvals for the same location+category (SEC-23).
+
+    PostgreSQL: a transaction-scoped advisory lock keyed by
+    (building, room, category) - a concurrent approval for a duplicate
+    run blocks here until this transaction commits, then its live
+    re-check sees this work order and is rejected. SQLite has no row
+    locks; the run-row lock in the caller plus the re-check still apply
+    to sequential/staggered overlaps.
+    """
+    complaint = locked_run.complaint
+    # Lock matching complaint rows as a portable belt-and-suspenders.
+    list(
+        Complaint.objects.select_for_update()
+        .filter(
             building__iexact=complaint.building,
             room_or_zone__iexact=complaint.room_or_zone,
         )
         .exclude(pk=complaint.pk)
         .values_list("id", flat=True)
     )
-    for work_order in WorkOrder.objects.filter(
-        building__iexact=complaint.building,
-        room_or_zone__iexact=complaint.room_or_zone,
-    ).exclude(run=locked_run):
-        incident_ids.add(work_order.run.complaint_id)
-    return len(incident_ids)
+    if connection.vendor == "postgresql":
+        import zlib
+
+        scope_key = zlib.crc32(
+            f"{complaint.building.lower()}|{complaint.room_or_zone.lower()}|{category}".encode()
+        ) & 0x7FFFFFFF
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(%s, %s)", [20261204, scope_key]
+            )
 
 
 def _recipient_error(preview):
@@ -444,7 +542,25 @@ def run_agent(run):
         existing = outputs["search_existing_complaints"]
         open_orders = outputs["check_open_work_orders"]
         technician = outputs["find_on_call_technician"]
-        duplicate_matches = _unique_duplicate_count(existing, open_orders)
+        duplicate_matches, duplicate_incident_ids = _unique_duplicate_count(
+            existing, open_orders, category
+        )
+        matched_work_orders = [
+            {
+                "work_order_id": wo.get("work_order_id"),
+                "work_order_number": wo.get("work_order_number"),
+                "status": wo.get("status"),
+                "email_status": wo.get("email_status", "not_sent"),
+                "category": wo.get("category"),
+                "priority": wo.get("priority"),
+                "building": wo.get("building", complaint.building),
+                "room_or_zone": wo.get("room_or_zone", complaint.room_or_zone),
+                "complaint_id": wo.get("complaint_id"),
+                "created_at": wo.get("created_at"),
+            }
+            for wo in (open_orders.get("work_orders") or [])
+            if not wo.get("category") or wo.get("category") == category
+        ]
 
         # --- Draft synthesis (deterministic fields win over LLM text) ---
         run.state = AgentState.DRAFT_READY
@@ -483,6 +599,8 @@ def run_agent(run):
             "zone_code": zone.get("zone_code", ""),
             "equipment": run.extracted["equipment"],
             "duplicate_matches": duplicate_matches,
+            "duplicate_complaint_ids": sorted(str(i) for i in duplicate_incident_ids),
+            "duplicate_work_orders": matched_work_orders,
         }
         run.draft_work_order = draft
         run.email_preview = build_email_preview(draft, complaint.reporter_email)
@@ -625,25 +743,42 @@ def execute_approved_run(run, *, approved_by, send_email, overrides, operator_no
         # that lost the race sees the winner's state here and gets a 409,
         # never a second work order/email.
         _require_state(locked, AgentState.AWAITING_APPROVAL)
-        # SEC-23 live recheck: a duplicate created after planning still
-        # needs an explicit justification (view enforces the common case
-        # with a 400; this covers the race with a 409).
-        if _live_duplicate_incident_count(locked) > 0 and not (
-            operator_notes or ""
-        ).strip():
-            raise ApiConflict(
-                detail=(
-                    "Duplicate work order(s) already exist for this location; "
-                    "approving requires an explicit override reason in operator_notes."
-                ),
-                current_state=locked.state,
-                expected_state=str(AgentState.AWAITING_APPROVAL.value),
-            )
         draft = dict(locked.draft_work_order or {})
         for key in ("priority", "assigned_to_name", "assigned_to_email", "safety_notes",
                     "title", "category"):
             if overrides.get(key):
                 draft[key] = overrides[key]
+        # SEC-23 enforcement (authoritative, inside this transaction):
+        # serialize same-location+category approvals, then re-check for
+        # unresolved duplicates. Without an explicit non-empty override
+        # explanation this rejects with 409 DUPLICATE_WORK_ORDER and the
+        # matched work orders in the error details; the transaction
+        # rolls back, so no approval/work order/email side effects occur.
+        effective_category = (
+            draft.get("category")
+            or (locked.extracted or {}).get("category")
+            or locked.complaint.category_hint
+        )
+        _lock_duplicate_scope(locked, effective_category)
+        live_duplicates, matched_work_orders, _incident_ids = _live_duplicate_check(
+            locked, effective_category
+        )
+        if live_duplicates > 0 and not (operator_notes or "").strip():
+            raise ApiDuplicate(
+                detail=(
+                    "A duplicate work order already exists for this building, "
+                    "room and category. Approval is rejected; to proceed, "
+                    "resubmit with an explicit explanation in operator_notes."
+                ),
+                details={
+                    "duplicate_matches": live_duplicates,
+                    "matched_work_orders": matched_work_orders,
+                    "building": locked.complaint.building,
+                    "room_or_zone": locked.complaint.room_or_zone,
+                    "category": effective_category,
+                    "override_requires": "non-empty operator_notes explanation",
+                },
+            )
         draft["sla_target_minutes"] = SLA_BY_PRIORITY.get(
             draft.get("priority", PriorityLevel.MEDIUM), draft.get("sla_target_minutes", 480)
         )
@@ -665,6 +800,18 @@ def execute_approved_run(run, *, approved_by, send_email, overrides, operator_no
             "operator_notes": operator_notes or "",
             "decided_at": now_iso(),
         }
+        if live_duplicates > 0:
+            # Audit trail (SEC-23): the Approval row stores the reason in
+            # operator_notes; mirror the override facts on the run record.
+            locked.approval_record.update(
+                {
+                    "duplicate_override": True,
+                    "duplicate_matches": live_duplicates,
+                    "matched_work_order_numbers": [
+                        m["work_order_number"] for m in matched_work_orders
+                    ],
+                }
+            )
         work_order = _create_work_order(locked, draft)
         delivery = EmailDelivery.objects.create(
             run=locked,

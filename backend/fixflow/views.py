@@ -190,17 +190,13 @@ class AgentRunViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
         if run.state != AgentState.AWAITING_APPROVAL:
             raise _invalid_transition(run, AgentState.AWAITING_APPROVAL)
 
-        # SEC-23/SEC-06: explicit reasons are required before approving a
-        # genuinely duplicated work order, and before changing the email
-        # recipient away from the roster assignee.
+        # SEC-23 duplicate enforcement lives in the orchestrator's
+        # approval transaction (409 DUPLICATE_WORK_ORDER, category-aware,
+        # lock-serialized). SEC-06: changing the email recipient away
+        # from the roster assignee still needs an explicit reason here.
         draft = run.draft_work_order or {}
         operator_notes = (data.get("operator_notes") or "").strip()
         notes_errors = []
-        if int(draft.get("duplicate_matches") or 0) > 0 and not operator_notes:
-            notes_errors.append(
-                "This draft duplicates an existing complaint/work order; "
-                "an explicit override reason in operator_notes is required to approve it."
-            )
         override_email = (data.get("overrides") or {}).get("assigned_to_email")
         if (
             override_email

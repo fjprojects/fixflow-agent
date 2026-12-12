@@ -80,6 +80,66 @@ class ConcurrentApprovalTests(TransactionTestCase):
         self.assertEqual(work_order.provider_message_id, "re_concurrent_winner")
 
 
+@override_settings(GEMINI_API_KEY="", RESEND_API_KEY="test-key")
+class ConcurrentDuplicateApprovalTests(TransactionTestCase):
+    """Two awaiting runs for the same incident approved concurrently:
+    the earlier run wins; the later duplicate is rejected 409
+    DUPLICATE_WORK_ORDER inside its approval transaction."""
+
+    def test_concurrent_duplicate_approval_rejected(self):
+        client = APIClient()
+        first_id = create_run(client).json()["agent_run"]["id"]
+        second_id = create_run(
+            client,
+            description="Water leaking again from the same ceiling pipe in Room 204 chemistry lab.",
+        ).json()["agent_run"]["id"]
+
+        entered_send = threading.Event()
+        release_send = threading.Event()
+        winner_result = {}
+        send_count = {"n": 0}
+
+        def fake_send(self_client, **kwargs):
+            send_count["n"] += 1
+            entered_send.set()
+            assert release_send.wait(timeout=15)
+            return "re_dup_winner"
+
+        def winner():
+            thread_client = APIClient()
+            response = thread_client.post(
+                f"/api/v1/agent-runs/{first_id}/approve/",
+                approve_payload(send_email=True, operator_notes=""),
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="dup-winner-key",
+            )
+            winner_result["status"] = response.status_code
+
+        with patch("fixflow.services.orchestrator.ResendClient.send", fake_send):
+            thread = threading.Thread(target=winner)
+            thread.start()
+            self.assertTrue(entered_send.wait(timeout=15), "winner never reached dispatch")
+
+            loser = client.post(
+                f"/api/v1/agent-runs/{second_id}/approve/",
+                approve_payload(send_email=True, operator_notes=""),
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="dup-loser-key",
+            )
+            release_send.set()
+            thread.join(timeout=15)
+
+        self.assertEqual(winner_result["status"], 200)
+        self.assertEqual(loser.status_code, 409, loser.content.decode())
+        self.assertEqual(loser.json()["error"]["code"], "DUPLICATE_WORK_ORDER")
+        self.assertEqual(
+            loser.json()["error"]["details"]["matched_work_orders"][0]["work_order_number"],
+            WorkOrder.objects.get().work_order_number,
+        )
+        self.assertEqual(send_count["n"], 1)
+        self.assertEqual(WorkOrder.objects.count(), 1)
+
+
 @unittest.skipUnless(
     connection.vendor == "postgresql",
     "Simultaneous-start race needs PostgreSQL row locks "

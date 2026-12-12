@@ -187,30 +187,81 @@ class DuplicateGateTests(TestCase):
             format="json",
         )
         self.assertEqual(approved.status_code, 200, approved.content.decode())
+        first_wo_number = approved.json()["final_result"]["work_order_number"]
 
         second_id = create_run(
             self.client,
             description="Water leaking again from the same ceiling pipe in Room 204 chemistry lab.",
         ).json()["agent_run"]["id"]
         run = get_run(self.client, second_id)
-        # SEC-23: one prior incident counted once (was 2).
+        # SEC-23: one prior incident counted once (was 2), and the match
+        # is identified in the agent-run response.
         self.assertEqual(run["draft_work_order"]["duplicate_matches"], 1)
+        matched = run["draft_work_order"]["duplicate_work_orders"]
+        self.assertEqual(len(matched), 1)
+        self.assertEqual(matched[0]["work_order_number"], first_wo_number)
+        self.assertTrue(matched[0]["work_order_id"])
+        self.assertEqual(matched[0]["status"], "OPEN")
+        self.assertEqual(matched[0]["building"], "Science Hall B")
+        self.assertEqual(matched[0]["room_or_zone"], "Room 204 - Chemistry Lab")
 
+        # Default: rejected with 409 DUPLICATE_WORK_ORDER, no side effects.
         blocked = self.client.post(
             f"/api/v1/agent-runs/{second_id}/approve/",
             approve_payload(send_email=False, operator_notes=""),
             format="json",
         )
-        self.assertEqual(blocked.status_code, 400)
-        self.assertIn("operator_notes", blocked.json()["error"]["details"])
+        self.assertEqual(blocked.status_code, 409, blocked.content.decode())
+        error = blocked.json()["error"]
+        self.assertEqual(error["code"], "DUPLICATE_WORK_ORDER")
+        self.assertEqual(error["details"]["duplicate_matches"], 1)
+        self.assertEqual(
+            error["details"]["matched_work_orders"][0]["work_order_number"],
+            first_wo_number,
+        )
         self.assertEqual(WorkOrder.objects.count(), 1)
+        self.assertEqual(get_run(self.client, second_id)["state"], "AWAITING_APPROVAL")
+
+        # Exceptional override: non-empty explanation, recorded in audit.
+        reason = "Recurrence after first repair completed this morning; second dispatch confirmed genuine."
+        allowed = self.client.post(
+            f"/api/v1/agent-runs/{second_id}/approve/",
+            approve_payload(send_email=False, operator_notes=reason),
+            format="json",
+        )
+        self.assertEqual(allowed.status_code, 200, allowed.content.decode())
+        self.assertEqual(WorkOrder.objects.count(), 2)
+        approval = allowed.json()["approval"]
+        self.assertTrue(approval["duplicate_override"])
+        self.assertEqual(approval["duplicate_matches"], 1)
+        self.assertEqual(approval["matched_work_order_numbers"], [first_wo_number])
+        self.assertEqual(approval["operator_notes"], reason)
+        from fixflow.models import Approval
+
+        self.assertEqual(Approval.objects.filter(operator_notes=reason).count(), 1)
+
+    def test_different_category_same_room_is_not_a_duplicate(self):
+        first_id = create_run(self.client).json()["agent_run"]["id"]
+        approved = self.client.post(
+            f"/api/v1/agent-runs/{first_id}/approve/",
+            approve_payload(send_email=False),
+            format="json",
+        )
+        self.assertEqual(approved.status_code, 200, approved.content.decode())
+
+        # Same building/room, different trade: false positive must not block.
+        second_id = create_run(
+            self.client,
+            category_hint="ELECTRICAL",
+            description="All lights and the ceiling fan stopped working in the same lab room.",
+        ).json()["agent_run"]["id"]
+        run = get_run(self.client, second_id)
+        self.assertEqual(run["draft_work_order"]["category"], "ELECTRICAL")
+        self.assertEqual(run["draft_work_order"]["duplicate_matches"], 0)
 
         allowed = self.client.post(
             f"/api/v1/agent-runs/{second_id}/approve/",
-            approve_payload(
-                send_email=False,
-                operator_notes="Recurrence after first repair completed this morning; second dispatch confirmed genuine.",
-            ),
+            approve_payload(send_email=False, operator_notes=""),
             format="json",
         )
         self.assertEqual(allowed.status_code, 200, allowed.content.decode())

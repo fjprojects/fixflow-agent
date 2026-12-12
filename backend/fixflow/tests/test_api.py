@@ -176,6 +176,10 @@ class HealthAndComplaintTests(TestCase):
         )
         self.assertGreaterEqual(search["output"]["open_matches"], 1)
         self.assertEqual(search["output"]["open_matches"], search["output"]["match_count"])
+        # SEC-23: overlapping queries count the incident once, and the
+        # matching work order is identified on the draft.
+        self.assertEqual(run["draft_work_order"]["duplicate_matches"], 1)
+        self.assertEqual(len(run["draft_work_order"]["duplicate_work_orders"]), 1)
         self.assertGreaterEqual(run["draft_work_order"]["duplicate_matches"], 1)
 
 

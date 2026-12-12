@@ -42,9 +42,20 @@ def search_existing_complaints(building, room_or_zone, exclude_complaint_id=None
     if exclude_complaint_id:
         queryset = queryset.exclude(id=exclude_complaint_id)
     # SEC-08: reporter email is PII - never persist it in tool traces.
+    def _category_of(complaint):
+        run = complaint.agent_runs.order_by("-created_at").first()
+        if run is not None:
+            return (
+                (run.draft_work_order or {}).get("category")
+                or (run.extracted or {}).get("category")
+                or complaint.category_hint
+            )
+        return complaint.category_hint
+
     matches = [
         {
             "complaint_id": str(item.id),
+            "category": _category_of(item),
             "created_at": item.created_at,
             "description_preview": (item.description or "")[:160],
         }
@@ -62,8 +73,12 @@ def check_open_work_orders(building, room_or_zone, exclude_run_id=None):
             "work_order_id": str(item.id),
             "work_order_number": item.work_order_number,
             "complaint_id": str(item.run.complaint_id),
+            "status": item.status,
+            "category": item.category,
             "title": item.title,
             "priority": item.priority,
+            "building": item.building,
+            "room_or_zone": item.room_or_zone,
             "created_at": item.created_at,
         }
         for item in WorkOrder.objects.filter(
@@ -82,6 +97,11 @@ def check_open_work_orders(building, room_or_zone, exclude_run_id=None):
         {
             "run_id": str(item.id),
             "complaint_id": str(item.complaint_id),
+            "category": (
+                (item.draft_work_order or {}).get("category")
+                or (item.extracted or {}).get("category")
+                or item.complaint.category_hint
+            ),
             "state": item.state,
             "created_at": item.created_at.isoformat(),
         }
