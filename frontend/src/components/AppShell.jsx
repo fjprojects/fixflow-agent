@@ -40,6 +40,7 @@ export function AppShell({
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isApiOk = healthStatus?.status === 'ok';
+  const isApiDegraded = healthStatus?.status === 'degraded';
 
   function handleNavClick(tabId) {
     setMobileMenuOpen(false);
@@ -88,7 +89,9 @@ export function AppShell({
                   ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200'
                   : isApiOk
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                    : isApiDegraded
+                      ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200'
+                      : 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
               }`}
             >
               {useSimulation ? (
@@ -99,10 +102,31 @@ export function AppShell({
               ) : (
                 <>
                   <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isApiOk ? 'DRF Backend Connected' : 'Backend Offline'}</span>
+                  <span>
+                    {isApiOk
+                      ? 'DRF Backend Connected'
+                      : isApiDegraded
+                        ? 'Backend Degraded (503)'
+                        : 'Backend Offline'}
+                  </span>
                 </>
               )}
             </div>
+
+            {!useSimulation && isApiOk && healthStatus?.dependencies && (
+              <div className="hidden items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 xl:inline-flex">
+                {healthStatus.dependencies.gemini === 'not_configured' && (
+                  <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 dark:border-slate-700 dark:bg-slate-800">
+                    Gemini: Fallback
+                  </span>
+                )}
+                {healthStatus.dependencies.resend === 'not_configured' && (
+                  <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 dark:border-slate-700 dark:bg-slate-800">
+                    Resend: Unconfigured
+                  </span>
+                )}
+              </div>
+            )}
 
             <button
               type="button"

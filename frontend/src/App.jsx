@@ -52,6 +52,7 @@ export function App({
   const {
     healthStatus,
     complaints,
+    complaintsTotalCount,
     workOrders,
     runCache,
     activeRun,
@@ -59,12 +60,17 @@ export function App({
     isSubmitting,
     isActing,
     apiError,
+    apiErrorInfo,
     setApiError,
+    approvalToken,
+    setApprovalToken,
+    requiresApprovalToken,
     submitComplaint,
     selectRun,
     clearActiveRun,
     approveRun,
     rejectRun,
+    retryNotification,
     retryRun,
     refreshAll,
   } = useAgentRun(service, { pollIntervalMs });
@@ -115,11 +121,13 @@ export function App({
       {activeTab === 'dashboard' && (
         <DashboardView
           complaints={complaints}
+          complaintsTotalCount={complaintsTotalCount}
           workOrders={workOrders}
           runCache={runCache}
           healthStatus={healthStatus}
           isLoading={isLoadingDashboard}
           apiError={apiError}
+          apiErrorInfo={apiErrorInfo}
           onRefresh={refreshAll}
           onInspectRun={handleInspectRun}
           onNavigate={setActiveTab}
@@ -151,7 +159,17 @@ export function App({
             </div>
 
             <div className="space-y-5 lg:col-span-8 xl:col-span-9">
-              <RunStatusBanner run={activeRun} apiError={apiError} onRetry={retryRun} />
+              <RunStatusBanner
+                run={activeRun}
+                apiError={apiError}
+                apiErrorInfo={apiErrorInfo}
+                onRetry={retryRun}
+                onRetryNotification={retryNotification}
+                isActing={isActing}
+                approvalToken={approvalToken}
+                onChangeApprovalToken={setApprovalToken}
+                requiresApprovalToken={requiresApprovalToken}
+              />
 
               {!activeRun ? (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">
@@ -197,13 +215,21 @@ export function App({
 
                   <ExecutionTimeline run={activeRun} />
 
-                  <FinalResultCard run={activeRun} onStartNew={handleNewComplaintNav} />
+                  <FinalResultCard
+                    run={activeRun}
+                    onStartNew={handleNewComplaintNav}
+                    onRetryNotification={retryNotification}
+                    isActing={isActing}
+                  />
 
                   <ApprovalReviewCard
                     run={activeRun}
                     onApprove={approveRun}
                     onReject={rejectRun}
                     isActing={isActing}
+                    approvalToken={approvalToken}
+                    onChangeApprovalToken={setApprovalToken}
+                    requiresApprovalToken={requiresApprovalToken}
                   />
 
                   <div className="grid gap-5 xl:grid-cols-2">
@@ -226,7 +252,15 @@ export function App({
           onSelectRun={(runId) => selectRun(runId)}
           onApprove={approveRun}
           onReject={rejectRun}
+          onRetry={retryRun}
+          onRetryNotification={retryNotification}
+          onStartNew={handleNewComplaintNav}
           isActing={isActing}
+          apiError={apiError}
+          apiErrorInfo={apiErrorInfo}
+          approvalToken={approvalToken}
+          onChangeApprovalToken={setApprovalToken}
+          requiresApprovalToken={requiresApprovalToken}
         />
       )}
 
@@ -255,6 +289,8 @@ export function App({
           activeRun={activeRun}
           onSelectRun={(runId) => selectRun(runId)}
           onRetry={retryRun}
+          onRetryNotification={retryNotification}
+          isActing={isActing}
         />
       )}
     </AppShell>

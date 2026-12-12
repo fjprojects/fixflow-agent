@@ -1,4 +1,4 @@
-import { ApiError, apiRequest, generateIdempotencyKey } from './apiClient';
+import { ApiError, CREATE_COMPLAINT_TIMEOUT_MS, apiRequest, generateIdempotencyKey } from './apiClient';
 import { createSimulationStore } from './mockSimulation';
 
 const defaultSimStore = createSimulationStore();
@@ -58,6 +58,14 @@ function validateListResponse(data, context) {
   return data;
 }
 
+function buildAuthHeaders(approvalToken, extra = {}) {
+  const headers = { ...extra };
+  if (approvalToken && String(approvalToken).trim()) {
+    headers['X-Approval-Token'] = String(approvalToken).trim();
+  }
+  return headers;
+}
+
 /**
  * Unified service facade supporting both the live Django REST Framework API
  * and an explicit DEMO MODE local simulation store for offline UI review.
@@ -68,14 +76,20 @@ export function createFixflowService({ useSimulation = isDefaultMockMode(), simS
 
     async checkHealth(signal) {
       if (useSimulation) return simStore.checkHealth();
-      const res = await apiRequest('/health/', { signal, timeoutMs: 6000 });
+      // Backend returns 503 with valid JSON {"status": "degraded", "dependencies": ...} when DB is degraded
+      const res = await apiRequest('/health/', { signal, timeoutMs: 6000, allowStatus: [503] });
       return assertObject(res, 'health');
     },
 
     async createComplaint(payload, signal) {
       validateComplaintPayload(payload);
       if (useSimulation) return simStore.createComplaint(payload);
-      const res = await apiRequest('/complaints/', { method: 'POST', body: payload, signal });
+      const res = await apiRequest('/complaints/', {
+        method: 'POST',
+        body: payload,
+        signal,
+        timeoutMs: CREATE_COMPLAINT_TIMEOUT_MS,
+      });
       assertObject(res, 'create complaint');
       if (!res.agent_run?.id) {
         throw new ApiError({
@@ -117,21 +131,25 @@ export function createFixflowService({ useSimulation = isDefaultMockMode(), simS
       return validateAgentRunResponse(res);
     },
 
-    async approveRun(runId, payload, { idempotencyKey = generateIdempotencyKey(), signal } = {}) {
+    async approveRun(
+      runId,
+      payload,
+      { idempotencyKey = generateIdempotencyKey(), approvalToken = '', signal } = {}
+    ) {
       if (typeof payload?.send_email !== 'boolean') {
         throw new Error('Explicit boolean send_email choice is required before approval.');
       }
-      if (useSimulation) return simStore.approveRun(runId, payload);
+      if (useSimulation) return simStore.approveRun(runId, payload, { idempotencyKey });
       const res = await apiRequest(`/agent-runs/${encodeURIComponent(runId)}/approve/`, {
         method: 'POST',
         body: payload,
-        headers: { 'Idempotency-Key': idempotencyKey },
+        headers: buildAuthHeaders(approvalToken, { 'Idempotency-Key': idempotencyKey }),
         signal,
       });
       return validateAgentRunResponse(res);
     },
 
-    async rejectRun(runId, payload, signal) {
+    async rejectRun(runId, payload, { approvalToken = '', signal } = {}) {
       if (!payload?.reason || String(payload.reason).trim().length < 5) {
         throw new ApiError({
           status: 400,
@@ -143,15 +161,30 @@ export function createFixflowService({ useSimulation = isDefaultMockMode(), simS
       const res = await apiRequest(`/agent-runs/${encodeURIComponent(runId)}/reject/`, {
         method: 'POST',
         body: payload,
+        headers: buildAuthHeaders(approvalToken),
         signal,
       });
       return validateAgentRunResponse(res);
     },
 
-    async retryRun(runId, signal) {
+    async retryNotification(
+      runId,
+      { idempotencyKey = generateIdempotencyKey(), approvalToken = '', signal } = {}
+    ) {
+      if (useSimulation) return simStore.retryNotification(runId, { idempotencyKey });
+      const res = await apiRequest(`/agent-runs/${encodeURIComponent(runId)}/retry-notification/`, {
+        method: 'POST',
+        headers: buildAuthHeaders(approvalToken, { 'Idempotency-Key': idempotencyKey }),
+        signal,
+      });
+      return validateAgentRunResponse(res);
+    },
+
+    async retryRun(runId, { approvalToken = '', signal } = {}) {
       if (useSimulation) return simStore.retryRun(runId);
       const res = await apiRequest(`/agent-runs/${encodeURIComponent(runId)}/retry/`, {
         method: 'POST',
+        headers: buildAuthHeaders(approvalToken),
         signal,
       });
       return validateAgentRunResponse(res);

@@ -33,6 +33,7 @@ function nowIso() {
 export function createSimulationStore() {
   const runs = new Map();
   const finalizedWorkOrders = [];
+  const idempotencyRecords = new Map();
   let woCounter = 41;
 
   function buildPlan(complaint) {
@@ -185,6 +186,78 @@ export function createSimulationStore() {
       const woId = makeId('wo');
       const completedAt = nowIso();
       const emailAuthorized = Boolean(run.approval?.send_email_authorized);
+      const simulateFail = Boolean(record.simulateEmailFailure);
+
+      if (emailAuthorized && simulateFail) {
+        run.email_preview = {
+          ...run.email_preview,
+          status: 'failed',
+          provider_message_id: null,
+          sent_at: null,
+        };
+
+        const summary = `[DEMO MODE] Work order ${woNum} was created, but Resend notification failed (simulated provider error). Retry notification only.`;
+        run.verification = {
+          status: 'failed',
+          checks: [
+            {
+              name: 'work_order_persisted',
+              passed: true,
+              detail: `[DEMO MODE] Recorded draft outcome as ${woNum} in local preview memory.`,
+            },
+            {
+              name: 'sla_timer_started',
+              passed: true,
+              detail: `[DEMO MODE] ${run.draft_work_order.sla_target_minutes}-minute ${run.draft_work_order.priority} SLA target validated.`,
+            },
+            {
+              name: 'email_dispatch_verified',
+              passed: false,
+              detail: '[DEMO MODE] Simulated Resend dispatch failure — no provider message id returned.',
+            },
+          ],
+        };
+        run.error = {
+          code: 'EMAIL_DISPATCH_FAILED',
+          message: summary,
+          details: {
+            work_order_number: woNum,
+            work_order_id: woId,
+            email_status: 'failed',
+            notification_retry_available: true,
+          },
+        };
+        run.final_result = {
+          work_order_id: woId,
+          work_order_number: woNum,
+          summary,
+          email_status: 'failed',
+          completed_at: completedAt,
+        };
+        finalizedWorkOrders.unshift({
+          id: woId,
+          work_order_number: woNum,
+          run_id: run.id,
+          title: run.draft_work_order.title,
+          building: run.draft_work_order.building,
+          room_or_zone: run.draft_work_order.room_or_zone,
+          category: run.draft_work_order.category,
+          priority: run.draft_work_order.priority,
+          assigned_to_name: run.draft_work_order.assigned_to_name,
+          assigned_to_email: run.draft_work_order.assigned_to_email,
+          sla_target_minutes: run.draft_work_order.sla_target_minutes,
+          safety_notes: run.draft_work_order.safety_notes,
+          action_items: run.draft_work_order.action_items,
+          email_status: 'failed',
+          provider_message_id: null,
+          created_at: completedAt,
+          is_simulated: true,
+        });
+        run.state = AGENT_STATES.FAILED;
+        run.updated_at = completedAt;
+        return run;
+      }
+
       const emailStatus = emailAuthorized ? 'sent' : 'skipped_by_user';
 
       if (emailAuthorized) {
@@ -246,7 +319,12 @@ export function createSimulationStore() {
         category: run.draft_work_order.category,
         priority: run.draft_work_order.priority,
         assigned_to_name: run.draft_work_order.assigned_to_name,
+        assigned_to_email: run.draft_work_order.assigned_to_email,
+        sla_target_minutes: run.draft_work_order.sla_target_minutes,
+        safety_notes: run.draft_work_order.safety_notes,
+        action_items: run.draft_work_order.action_items,
         email_status: emailStatus,
+        provider_message_id: run.email_preview.provider_message_id,
         created_at: completedAt,
         is_simulated: true,
       });
@@ -307,7 +385,7 @@ export function createSimulationStore() {
         updated_at: createdAt,
       };
 
-      runs.set(runId, { run });
+      runs.set(runId, { run, simulateEmailFailure: false });
 
       return {
         complaint,
@@ -362,11 +440,16 @@ export function createSimulationStore() {
       return structuredClone(record.run);
     },
 
-    async approveRun(runId, payload) {
+    async approveRun(runId, payload, { idempotencyKey } = {}) {
       const record = runs.get(runId);
       if (!record) {
         throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Demo run not found.' });
       }
+      if (idempotencyKey) {
+        const cached = idempotencyRecords.get(`${runId}:approve:${idempotencyKey}`);
+        if (cached) return structuredClone(cached);
+      }
+
       const { run } = record;
       if (run.state !== AGENT_STATES.AWAITING_APPROVAL) {
         throw new ApiError({
@@ -393,6 +476,10 @@ export function createSimulationStore() {
         }
       }
 
+      record.simulateEmailFailure =
+        Boolean(payload._simulateEmailFailure) ||
+        String(payload.operator_notes || '').includes('[SIM_EMAIL_FAIL]');
+
       run.approval = {
         decision: 'APPROVED',
         decided_by: payload.approved_by || 'Campus Duty Operator',
@@ -402,7 +489,12 @@ export function createSimulationStore() {
       };
       run.state = AGENT_STATES.EXECUTING;
       run.updated_at = nowIso();
-      return structuredClone(run);
+
+      const snapshot = structuredClone(run);
+      if (idempotencyKey) {
+        idempotencyRecords.set(`${runId}:approve:${idempotencyKey}`, snapshot);
+      }
+      return snapshot;
     },
 
     async rejectRun(runId, payload) {
@@ -430,6 +522,67 @@ export function createSimulationStore() {
       return structuredClone(run);
     },
 
+    async retryNotification(runId, { idempotencyKey } = {}) {
+      const record = runs.get(runId);
+      if (!record) {
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Demo run not found.' });
+      }
+      if (idempotencyKey) {
+        const cached = idempotencyRecords.get(`${runId}:retry-notification:${idempotencyKey}`);
+        if (cached) return structuredClone(cached);
+      }
+
+      const { run } = record;
+      const existingWo = finalizedWorkOrders.find((wo) => wo.run_id === runId);
+      if (!existingWo || existingWo.email_status !== 'failed') {
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_STATE_TRANSITION',
+          message: 'Notification retry is only available when the previous email dispatch failed.',
+          details: { current_state: run.state, expected_state: AGENT_STATES.FAILED },
+        });
+      }
+
+      const completedAt = nowIso();
+      const providerId = `sim_re_${existingWo.work_order_number.slice(-4)}retry`;
+      existingWo.email_status = 'sent';
+      existingWo.provider_message_id = providerId;
+
+      run.email_preview = {
+        ...run.email_preview,
+        status: 'sent',
+        provider_message_id: providerId,
+        sent_at: completedAt,
+      };
+      run.verification = {
+        status: 'passed',
+        checks: [
+          ...run.verification.checks.filter((c) => c.name !== 'email_dispatch_verified'),
+          {
+            name: 'email_dispatch_verified',
+            passed: true,
+            detail: `[DEMO MODE] Retried Resend dispatch (${providerId}) without recreating ${existingWo.work_order_number}.`,
+          },
+        ],
+      };
+      run.error = null;
+      run.state = AGENT_STATES.COMPLETED;
+      run.final_result = {
+        work_order_id: existingWo.id,
+        work_order_number: existingWo.work_order_number,
+        summary: `[DEMO MODE] ${existingWo.work_order_number} notification retried and marked sent; work order preserved.`,
+        email_status: 'sent',
+        completed_at: completedAt,
+      };
+      run.updated_at = completedAt;
+
+      const snapshot = structuredClone(run);
+      if (idempotencyKey) {
+        idempotencyRecords.set(`${runId}:retry-notification:${idempotencyKey}`, snapshot);
+      }
+      return snapshot;
+    },
+
     async retryRun(runId) {
       const record = runs.get(runId);
       if (!record) {
@@ -440,6 +593,17 @@ export function createSimulationStore() {
           status: 409,
           code: 'INVALID_STATE_TRANSITION',
           message: `Run cannot be retried while in state ${record.run.state}.`,
+        });
+      }
+      const existingWo = finalizedWorkOrders.find((wo) => wo.run_id === runId);
+      if (existingWo) {
+        if (existingWo.email_status === 'failed') {
+          return this.retryNotification(runId);
+        }
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_STATE_TRANSITION',
+          message: 'This run already has a persisted work order.',
         });
       }
       record.run.state = AGENT_STATES.RECEIVED;

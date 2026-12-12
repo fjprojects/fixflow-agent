@@ -63,7 +63,8 @@ describe('FixFlow Agent UI workflow integration', () => {
     await waitFor(() => {
       expect(approveSpy).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ send_email: false })
+        expect.objectContaining({ send_email: false }),
+        expect.objectContaining({ idempotencyKey: expect.any(String) })
       );
     });
 
@@ -102,7 +103,8 @@ describe('FixFlow Agent UI workflow integration', () => {
     await waitFor(() => {
       expect(approveSpy).toHaveBeenCalledWith(
         expect.any(String),
-        expect.objectContaining({ send_email: true })
+        expect.objectContaining({ send_email: true }),
+        expect.objectContaining({ idempotencyKey: expect.any(String) })
       );
     });
 

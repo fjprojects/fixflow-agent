@@ -1,6 +1,8 @@
 import { ShieldCheck, ArrowRight } from 'lucide-react';
 import { AGENT_STATES } from '../types/agent';
 import { ApprovalReviewCard } from './ApprovalReviewCard';
+import { FinalResultCard } from './FinalResultCard';
+import { RunStatusBanner } from './RunStatusBanner';
 import { StateBadge } from './StateBadge';
 
 export function ApprovalsView({
@@ -9,7 +11,15 @@ export function ApprovalsView({
   onSelectRun,
   onApprove,
   onReject,
+  onRetry,
+  onRetryNotification,
+  onStartNew,
   isActing,
+  apiError,
+  apiErrorInfo,
+  approvalToken,
+  onChangeApprovalToken,
+  requiresApprovalToken,
 }) {
   const awaitingList = complaints.filter(
     (c) => c.latest_run?.state === AGENT_STATES.AWAITING_APPROVAL
@@ -27,6 +37,18 @@ export function ApprovalsView({
           All external email dispatches and final work-order creations require explicit operator confirmation here.
         </p>
       </div>
+
+      <RunStatusBanner
+        run={activeRun}
+        apiError={apiError}
+        apiErrorInfo={apiErrorInfo}
+        onRetry={onRetry}
+        onRetryNotification={onRetryNotification}
+        isActing={isActing}
+        approvalToken={approvalToken}
+        onChangeApprovalToken={onChangeApprovalToken}
+        requiresApprovalToken={requiresApprovalToken}
+      />
 
       <div className="grid gap-6 lg:grid-cols-12">
         <aside className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 lg:col-span-4">
@@ -82,13 +104,24 @@ export function ApprovalsView({
           )}
         </aside>
 
-        <div className="lg:col-span-8">
+        <div className="space-y-4 lg:col-span-8">
+          {activeRun?.final_result && (
+            <FinalResultCard
+              run={activeRun}
+              onStartNew={onStartNew}
+              onRetryNotification={onRetryNotification}
+              isActing={isActing}
+            />
+          )}
           {activeRun && (selectedRunIsAwaiting || activeRun.draft_work_order) ? (
             <ApprovalReviewCard
               run={activeRun}
               onApprove={onApprove}
               onReject={onReject}
               isActing={isActing}
+              approvalToken={approvalToken}
+              onChangeApprovalToken={onChangeApprovalToken}
+              requiresApprovalToken={requiresApprovalToken}
             />
           ) : (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">

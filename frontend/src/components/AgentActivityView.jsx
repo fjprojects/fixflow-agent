@@ -1,13 +1,28 @@
-import { Activity, RotateCcw, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Activity, RotateCcw, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { AGENT_STATES } from '../types/agent';
 import { AgentPlanPanel } from './AgentPlanPanel';
 import { ToolExecutionTrace } from './ToolExecutionTrace';
 import { VerificationPanel } from './VerificationPanel';
 import { StateBadge } from './StateBadge';
 
-export function AgentActivityView({ complaints = [], runCache = {}, activeRun, onSelectRun, onRetry }) {
+export function AgentActivityView({
+  complaints = [],
+  runCache = {},
+  activeRun,
+  onSelectRun,
+  onRetry,
+  onRetryNotification,
+  isActing,
+}) {
   const inspectedRuns = Object.values(runCache);
   const inspected = activeRun || inspectedRuns[0] || null;
+  const canRetryNotification =
+    inspected?.state === AGENT_STATES.FAILED &&
+    Boolean(
+      inspected?.error?.details?.notification_retry_available ||
+        inspected?.error?.code === 'EMAIL_DISPATCH_FAILED' ||
+        inspected?.final_result?.email_status === 'failed'
+    );
 
   return (
     <div className="space-y-6">
@@ -62,23 +77,51 @@ export function AgentActivityView({ complaints = [], runCache = {}, activeRun, o
         <div className="space-y-5">
           {/* Failures & Recovery */}
           {inspected.state === AGENT_STATES.FAILED && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-300 bg-rose-50 p-4 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200">
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-xs ${
+                canRetryNotification
+                  ? 'border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100'
+                  : 'border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200'
+              }`}
+            >
               <div className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+                <AlertTriangle
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${
+                    canRetryNotification ? 'text-amber-600' : 'text-rose-600'
+                  }`}
+                  aria-hidden="true"
+                />
                 <div>
-                  <p className="font-semibold">Recorded Failure</p>
+                  <p className="font-semibold">
+                    {canRetryNotification
+                      ? 'Partial Execution Failure — Work Order Saved, Email Dispatch Failed'
+                      : 'Recorded Failure'}
+                  </p>
                   <p className="mt-0.5">{inspected.error?.message || 'Run halted due to execution error.'}</p>
                 </div>
               </div>
-              {onRetry && (
+              {canRetryNotification && onRetryNotification ? (
                 <button
                   type="button"
-                  onClick={() => onRetry(inspected.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-700 dark:bg-slate-900 dark:text-rose-200"
+                  disabled={isActing}
+                  onClick={() => onRetryNotification(inspected.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-3 py-1.5 font-semibold text-white hover:bg-amber-800 disabled:opacity-60"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Attempt Recovery Retry</span>
+                  <RefreshCw className={`h-3.5 w-3.5 ${isActing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>Retry Notification Email Only</span>
                 </button>
+              ) : (
+                onRetry && (
+                  <button
+                    type="button"
+                    disabled={isActing}
+                    onClick={() => onRetry(inspected.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-60 dark:border-rose-700 dark:bg-slate-900 dark:text-rose-200"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Attempt Recovery Retry</span>
+                  </button>
+                )
               )}
             </div>
           )}
@@ -119,10 +162,17 @@ export function AgentActivityView({ complaints = [], runCache = {}, activeRun, o
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Verified Outcome</h3>
               {inspected.final_result ? (
                 <div className="mt-3 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
-                  <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
-                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                    <span>{inspected.final_result.work_order_number}</span>
-                  </div>
+                  {inspected.state === AGENT_STATES.FAILED || inspected.final_result.email_status === 'failed' ? (
+                    <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
+                      <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                      <span>{inspected.final_result.work_order_number} (Partial Failure)</span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                      <span>{inspected.final_result.work_order_number}</span>
+                    </div>
+                  )}
                   <p>{inspected.final_result.summary}</p>
                   <p>Email Status: {inspected.final_result.email_status}</p>
                 </div>

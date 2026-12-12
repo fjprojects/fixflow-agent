@@ -1,8 +1,17 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Check, Mail, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, Check, KeyRound, Mail, ShieldCheck, X } from 'lucide-react';
 import { AGENT_STATES, PRIORITY_LEVELS, getDepartmentLabel } from '../types/agent';
+import { OperatorTokenPrompt } from './OperatorTokenPrompt';
 
-export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
+export function ApprovalReviewCard({
+  run,
+  onApprove,
+  onReject,
+  isActing,
+  approvalToken = '',
+  onChangeApprovalToken,
+  requiresApprovalToken = false,
+}) {
   const draft = run?.draft_work_order;
   const emailPreview = run?.email_preview;
   const isAwaiting = run?.state === AGENT_STATES.AWAITING_APPROVAL;
@@ -16,6 +25,7 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
   // Safety default: NEVER authorize email dispatch automatically.
   const [sendEmail, setSendEmail] = useState(false);
 
+  const [showTokenInput, setShowTokenInput] = useState(false);
   const [showConfirmApprove, setShowConfirmApprove] = useState(false);
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -34,11 +44,24 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
     setLocalError('');
   }, [run?.id, draft?.title]);
 
+  useEffect(() => {
+    if (requiresApprovalToken) {
+      setShowTokenInput(true);
+    }
+  }, [requiresApprovalToken]);
+
   if (!draft) {
     return null;
   }
 
   const departmentLabel = getDepartmentLabel(draft.category);
+  const hasDuplicates =
+    (typeof draft.duplicate_matches === 'number' && draft.duplicate_matches > 0) ||
+    (run?.tool_executions || []).some(
+      (t) =>
+        (t.tool_name === 'check_open_work_orders' || t.tool_name === 'search_existing_complaints') &&
+        Number(t.output?.open_matches || t.output?.match_count || 0) > 0
+    );
 
   function handleRequestApproveConfirmation() {
     if (!approvedBy.trim()) {
@@ -104,6 +127,19 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
           {draft.title}
         </span>
       </div>
+
+      {hasDuplicates && isAwaiting && (
+        <div
+          role="status"
+          className="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          <div>
+            <span className="font-semibold">Potential Duplicate Detected:</span> Existing complaint or open
+            work-order match found at {draft.building} ({draft.room_or_zone}). Verify the tool trace before approving.
+          </div>
+        </div>
+      )}
 
       {/* Proposed Action & Consequences Summary */}
       <div className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-800/50 sm:grid-cols-3">
@@ -310,6 +346,33 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
               />
             </div>
           </div>
+
+          {onChangeApprovalToken && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowTokenInput((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+              >
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {showTokenInput
+                    ? 'Hide Operator Approval Token'
+                    : approvalToken
+                      ? 'Operator Token Set (in memory)'
+                      : 'Enter Operator Approval Token (if backend requires X-Approval-Token)'}
+                </span>
+              </button>
+              {showTokenInput && (
+                <div className="mt-2">
+                  <OperatorTokenPrompt
+                    approvalToken={approvalToken}
+                    onChangeApprovalToken={onChangeApprovalToken}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {showConfirmApprove && (
             <div

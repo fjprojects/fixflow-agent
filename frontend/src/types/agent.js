@@ -265,11 +265,13 @@ export function getExecutionTimelineSteps(run) {
               ? 'failed'
               : 'pending',
       detail:
-        run.approval?.decision === 'APPROVED'
-          ? run.approval.send_email_authorized
-            ? 'Persisting work order & dispatching Resend notification'
-            : 'Persisting work order (email skipped by operator)'
-          : 'Blocked until human approval',
+        run.final_result?.email_status === 'failed'
+          ? `Work order ${run.final_result.work_order_number} saved; Resend notification failed`
+          : run.approval?.decision === 'APPROVED'
+            ? run.approval.send_email_authorized
+              ? 'Persisting work order & dispatching Resend notification'
+              : 'Persisting work order (email skipped by operator)'
+            : 'Blocked until human approval',
     },
     {
       step: 8,

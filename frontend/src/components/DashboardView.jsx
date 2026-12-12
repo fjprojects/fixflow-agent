@@ -14,16 +14,22 @@ import { StateBadge } from './StateBadge';
 
 export function DashboardView({
   complaints = [],
+  complaintsTotalCount,
   workOrders = [],
   runCache = {},
   healthStatus,
   isLoading,
   apiError,
+  apiErrorInfo,
   onRefresh,
   onInspectRun,
   onNavigate,
 }) {
-  const totalComplaints = complaints.length;
+  const totalComplaints =
+    typeof complaintsTotalCount === 'number' && complaintsTotalCount > complaints.length
+      ? complaintsTotalCount
+      : complaints.length;
+
   const pendingComplaints = complaints.filter((c) => {
     const s = c.latest_run?.state;
     return s && ![AGENT_STATES.COMPLETED, AGENT_STATES.REJECTED, AGENT_STATES.FAILED].includes(s);
@@ -124,7 +130,10 @@ export function DashboardView({
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
             <span>
-              <strong>Backend Error:</strong> {apiError}
+              <strong>
+                {apiErrorInfo?.status ? `Backend Error (HTTP ${apiErrorInfo.status}):` : 'Backend Error:'}
+              </strong>{' '}
+              {apiError}
             </span>
           </div>
           <button
@@ -209,7 +218,7 @@ export function DashboardView({
                         {item.description}
                       </p>
                     </div>
-                    <div className="shrink-0 flex flex-col items-end gap-1">
+                    <div className="flex shrink-0 flex-col items-end gap-1">
                       {item.latest_run?.state && <StateBadge state={item.latest_run.state} />}
                       {item.latest_run?.priority && (
                         <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">

@@ -1,13 +1,16 @@
 const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1';
 export const DEFAULT_TIMEOUT_MS = 15000;
+export const CREATE_COMPLAINT_TIMEOUT_MS = 45000;
 
 export class ApiError extends Error {
-  constructor({ status, code, message, details = null }) {
+  constructor({ status, code, message, details = null, retryAfterSeconds = null, payload = null }) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code || 'API_ERROR';
     this.details = details;
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.payload = payload;
   }
 }
 
@@ -28,9 +31,56 @@ function combineSignals(externalSignal, timeoutSignal) {
   return controller.signal;
 }
 
+function formatDetails(details) {
+  if (!details || typeof details !== 'object') return '';
+  const entries = Object.entries(details).filter(
+    ([key]) => !['current_state', 'expected_state', 'notification_retry_available'].includes(key)
+  );
+  if (entries.length === 0) return '';
+  return entries
+    .map(([field, val]) => `${field}: ${Array.isArray(val) ? val.join(', ') : String(val)}`)
+    .join(' | ');
+}
+
+function buildHttpErrorMessage(status, rawMessage, details, retryAfterSeconds) {
+  if (status === 401) {
+    return rawMessage || 'Authentication required (401). Please provide valid credentials.';
+  }
+  if (status === 403) {
+    return (
+      rawMessage ||
+      'Approval authorization denied (403). Enter a valid X-Approval-Token in memory or verify backend approval settings.'
+    );
+  }
+  if (status === 409) {
+    const current = details?.current_state ? ` (current state: ${details.current_state})` : '';
+    return `${rawMessage || 'State conflict (409).'}${current}`;
+  }
+  if (status === 429) {
+    const waitHint = retryAfterSeconds ? ` Try again in ${retryAfterSeconds}s.` : '';
+    return `${rawMessage || 'Too many requests (429).'}${waitHint}`;
+  }
+  if (status === 503) {
+    return rawMessage || 'Service temporarily unavailable or database degraded (503).';
+  }
+  const detailSuffix = formatDetails(details);
+  if (detailSuffix && rawMessage && !rawMessage.includes(detailSuffix)) {
+    return `${rawMessage} (${detailSuffix})`;
+  }
+  return rawMessage || `Request failed with HTTP ${status}.`;
+}
+
 export async function apiRequest(
   path,
-  { method = 'GET', body, headers = {}, signal, timeoutMs = DEFAULT_TIMEOUT_MS, retries = 0 } = {}
+  {
+    method = 'GET',
+    body,
+    headers = {},
+    signal,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    retries = 0,
+    allowStatus = [],
+  } = {}
 ) {
   const url = `${getApiBaseUrl()}${path.startsWith('/') ? path : `/${path}`}`;
   const isIdempotentGet = method.toUpperCase() === 'GET';
@@ -98,15 +148,28 @@ export async function apiRequest(
       }
     }
 
-    if (!response.ok) {
+    if (!response.ok && !allowStatus.includes(response.status)) {
       const errPayload = parsed?.error || {};
+      const retryAfterRaw = response.headers?.get?.('Retry-After');
+      const retryAfterNum = retryAfterRaw ? Number(retryAfterRaw) : null;
+      const retryAfterSeconds = Number.isFinite(retryAfterNum) && retryAfterNum > 0 ? retryAfterNum : null;
+
       const apiErr = new ApiError({
         status: response.status,
         code: errPayload.code || `HTTP_${response.status}`,
-        message: errPayload.message || response.statusText || 'Request failed',
+        message: buildHttpErrorMessage(
+          response.status,
+          errPayload.message || response.statusText,
+          errPayload.details ?? null,
+          retryAfterSeconds
+        ),
         details: errPayload.details ?? parsed ?? null,
+        retryAfterSeconds,
+        payload: parsed,
       });
-      if (isIdempotentGet && response.status >= 500 && attempt < maxAttempts - 1) {
+
+      // Retry only idempotent GETs on transient 502/504 (do not mask 503 if caller wants immediate state or after final retry)
+      if (isIdempotentGet && (response.status === 502 || response.status === 504) && attempt < maxAttempts - 1) {
         lastError = apiErr;
         await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
         continue;

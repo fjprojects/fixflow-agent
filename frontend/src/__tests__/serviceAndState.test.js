@@ -132,4 +132,51 @@ describe('FixFlow service & safety invariants', () => {
     await expect(service.listWorkOrders()).rejects.toThrow(/missing "results" array/i);
     vi.unstubAllGlobals();
   });
+
+  it('sends X-Approval-Token and Idempotency-Key on retryNotification and parses HTTP 401/429/503', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ id: 'run-77', state: AGENT_STATES.COMPLETED }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ status: 'degraded', dependencies: { database: 'error' } }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Invalid token' } }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const service = createFixflowService({ useSimulation: false });
+    const retried = await service.retryNotification('run-77', {
+      idempotencyKey: 'idem-notify-1',
+      approvalToken: 'op-secret',
+    });
+    expect(retried.state).toBe(AGENT_STATES.COMPLETED);
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/agent-runs\/run-77\/retry-notification\/$/);
+    expect(fetchMock.mock.calls[0][1].headers['Idempotency-Key']).toBe('idem-notify-1');
+    expect(fetchMock.mock.calls[0][1].headers['X-Approval-Token']).toBe('op-secret');
+
+    // /health/ allows 503 degraded JSON payload instead of throwing
+    const degraded = await service.checkHealth();
+    expect(degraded.status).toBe('degraded');
+
+    // 401 raises structured ApiError
+    await expect(service.rejectRun('run-77', { reason: 'Duplicate issue' })).rejects.toMatchObject({
+      status: 401,
+      code: 'UNAUTHORIZED',
+    });
+
+    vi.unstubAllGlobals();
+  });
 });

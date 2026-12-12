@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ClipboardList, Mail, MailX, Search, ExternalLink } from 'lucide-react';
+import { ClipboardList, Mail, MailX, Search, ExternalLink, AlertTriangle } from 'lucide-react';
 import { MAINTENANCE_CATEGORIES, PRIORITY_LEVELS, getDepartmentLabel } from '../types/agent';
 
 const PRIORITY_TONES = {
@@ -33,6 +33,7 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
 
   const selected = filtered.find((wo) => wo.id === selectedId) || filtered[0] || null;
   const linkedRun = selected?.run_id ? runCache[selected.run_id] : null;
+  const selectedEmailFailed = selected?.email_status === 'failed';
 
   return (
     <div className="space-y-6">
@@ -128,9 +129,16 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                      {wo.work_order_number}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white">
+                        {wo.work_order_number}
+                      </span>
+                      {wo.email_status === 'failed' && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                          Email Failed
+                        </span>
+                      )}
+                    </div>
                     <span
                       className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
                         PRIORITY_TONES[wo.priority] || PRIORITY_TONES.MEDIUM
@@ -167,9 +175,16 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
                     {selected.title}
                   </h3>
                 </div>
-                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                  Approved &amp; Active
-                </span>
+                {selectedEmailFailed ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200">
+                    <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                    <span>Persisted (Email Failed)</span>
+                  </span>
+                ) : (
+                  <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                    Approved &amp; Active
+                  </span>
+                )}
               </div>
 
               <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
@@ -183,6 +198,7 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
                   <dt className="text-slate-500 dark:text-slate-400">Assigned Technician</dt>
                   <dd className="mt-1 font-semibold text-slate-900 dark:text-white">
                     {selected.assigned_to_name}
+                    {selected.assigned_to_email ? ` (${selected.assigned_to_email})` : ''}
                   </dd>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/50">
@@ -192,8 +208,9 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
                   </dd>
                 </div>
                 <div className="rounded-lg bg-slate-50 p-3 dark:bg-slate-800/50">
-                  <dt className="text-slate-500 dark:text-slate-400">Created At</dt>
+                  <dt className="text-slate-500 dark:text-slate-400">SLA &amp; Created</dt>
                   <dd className="mt-1 font-mono text-slate-900 dark:text-white">
+                    {selected.sla_target_minutes ? `${selected.sla_target_minutes}m SLA · ` : ''}
                     {new Date(selected.created_at).toLocaleString()}
                   </dd>
                 </div>
@@ -203,7 +220,10 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
                     {selected.email_status === 'sent' ? (
                       <>
                         <Mail className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                        <span>Dispatched via Resend</span>
+                        <span>
+                          Dispatched via Resend
+                          {selected.provider_message_id ? ` (${selected.provider_message_id})` : ''}
+                        </span>
                       </>
                     ) : (
                       <>
@@ -214,6 +234,26 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
                   </dd>
                 </div>
               </dl>
+
+              {selected.safety_notes && (
+                <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/50">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">Safety Notes:</span>{' '}
+                  <span className="text-slate-600 dark:text-slate-300">{selected.safety_notes}</span>
+                </div>
+              )}
+
+              {Array.isArray(selected.action_items) && selected.action_items.length > 0 && (
+                <div className="mt-4">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Action Checklist
+                  </h4>
+                  <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-600 dark:text-slate-300">
+                    {selected.action_items.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {linkedRun?.verification?.checks?.length > 0 && (
                 <div className="mt-4 border-t border-slate-100 pt-4 dark:border-slate-800">
@@ -240,7 +280,9 @@ export function WorkOrdersView({ workOrders = [], runCache = {}, onInspectRun, o
                     onClick={() => onInspectRun(selected.run_id, 'execution')}
                     className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500"
                   >
-                    <span>View Execution History</span>
+                    <span>
+                      {selectedEmailFailed ? 'Inspect & Retry Notification' : 'View Execution History'}
+                    </span>
                     <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
