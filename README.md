@@ -1,16 +1,170 @@
 # FixFlow Agent
 
-An AI-powered autonomous campus maintenance operations agent.
+**FixFlow Agent** is an AI-powered autonomous campus maintenance operations system built for **Edvinci AI Hackathon 2026 (PS-04 — Open Innovation)**. It turns unstructured facility complaints (in English or Malayalam) into verified, human-approved maintenance work orders with full execution traceability.
 
-## Objective
-Turn campus facility complaints into actionable maintenance work orders.
+> **Live Deployment Status:** No public deployment URL is configured in this repository yet. See [Deployment Instructions](#deployment-instructions) and [Known Limitations](#known-limitations) below.
 
-## Planned technology
-- React and Tailwind CSS
-- Django REST Framework
-- Gemini API
-- Supabase PostgreSQL
-- Resend API
+---
 
-## Status
-Initial development.
+## What FixFlow Does
+
+Campus maintenance teams receive unstructured incident reports across email, chat, and paper forms—often lacking exact priority, zone shutoff context, duplicate checks, or trade assignment. FixFlow Agent automates the triage, lookup, and drafting pipeline while enforcing a **mandatory human-in-the-loop approval gate** before persisting a work order or sending any external email via Resend.
+
+Key capabilities:
+- **Bilingual Complaint Intake**: Accepts English and Malayalam (`മലയാളം`) maintenance descriptions with building, room/zone, category, and urgency hints.
+- **Autonomous Triage & Tool Execution**: Generates a structured plan, runs read-only diagnostic lookups (building zone, existing complaints, open work orders, on-call technician roster, SLA target), and synthesizes a draft work order + email preview.
+- **Human-in-the-Loop Approval Gate (`AWAITING_APPROVAL`)**: Pauses hard until an operator reviews, optionally overrides priority/assignee/safety notes, explicitly chooses whether to authorize Resend email dispatch (`send_email: true | false`, unchecked by default), and confirms execution or rejects with a reason.
+- **Post-Execution Verification & Partial-Failure Recovery**: Re-reads the persisted work order from the database, checks SLA assignment and email delivery ID, and—if Resend fails after the work order is saved—surfaces an amber partial-failure state (`EMAIL_DISPATCH_FAILED`) with an idempotent **notification-only retry** that never duplicates the work order.
+
+---
+
+## Intended User & Field Verification Status
+
+- **Intended Users**: Campus Facilities Duty Managers, Maintenance Operations Coordinators, and Building Supervisors who triage daily plumbing, electrical, HVAC, structural, IT, safety, and custodial issues across campus buildings.
+- **Real User & Task-Timing Evidence (Pending Team Verification)**:
+  - *Named Real User / Role*: Pending team-supplied user validation details (not fabricated).
+  - *Manual vs. Agent Task Timing*: Pending stopwatch-measured benchmark runs comparing manual triage against the deployed FixFlow Agent workflow (not fabricated).
+
+---
+
+## Manual Workflow vs. Agent Workflow
+
+### Manual Workflow (Before FixFlow)
+1. Coordinator reads an incoming email/message from a faculty member or student (sometimes in Malayalam).
+2. Coordinator manually identifies the building zone and looks up whether another ticket is already open for that room.
+3. Coordinator checks on-call technician rosters and SLA priority rules across spreadsheets or binders.
+4. Coordinator types a work order into a ticketing system, drafts a dispatch email to the technician, CC's the reporter, and manually tracks whether dispatch succeeded.
+
+### FixFlow Agent Workflow
+```text
+Complaint → Plan → Tool execution → Draft work order → User approval → Execution → Verification → Final result
+```
+1. **Complaint (`RECEIVED`)**: Complaint is validated and persisted.
+2. **Plan (`PLANNING`)**: Gemini (or deterministic fallback classifier) produces a multi-step triage plan.
+3. **Tool Execution (`EXECUTING_TOOLS`)**: Backend runs allowlisted read-only tools with server-canonicalized arguments: `lookup_building_zone`, `search_existing_complaints`, `check_open_work_orders`, `find_on_call_technician`, and `estimate_sla_priority`.
+4. **Draft Work Order (`DRAFT_READY`)**: Synthesizes work order draft and Resend email preview (`status: not_sent`).
+5. **User Approval (`AWAITING_APPROVAL`)**: Execution halts. Operator can edit overrides, optionally enter an in-memory `X-Approval-Token`, explicitly opt in to email dispatch, and confirm **Approve & Execute** or **Reject Draft**.
+6. **Execution (`EXECUTING`)**: Under a DB transaction and `Idempotency-Key` guard, creates the `WorkOrder` and dispatches via Resend **only if authorized**.
+7. **Verification (`VERIFYING`)**: Verifies DB persistence, SLA recording, and Resend message ID.
+8. **Final Result (`COMPLETED` or `FAILED`)**: Displays finalized work order on full pass, or an amber partial-failure banner with **Retry Notification Email Only** (`POST /api/v1/agent-runs/{id}/retry-notification/`) if email dispatch failed.
+
+---
+
+## How AI Is Used
+
+- **Gemini API (`GEMINI_MODEL`, default `gemini-2.0-flash`)** performs complaint classification, execution plan wording, allowlisted tool selection/ordering, summary title generation, and safety notes/action checklist drafting.
+- **Strict Safety Guardrails**:
+  - Gemini can only select tools from the backend registry allowlist and **cannot supply tool arguments, technician emails, or database IDs** (all arguments and technician assignments are canonicalized server-side).
+  - Required diagnostic tools omitted by the model are appended deterministically.
+  - Every tool output is schema-validated before drafting.
+  - When `GEMINI_API_KEY` is unset, unreachable, or returns invalid JSON, the backend falls back transparently to a deterministic English/Malayalam rule-based classifier.
+
+---
+
+## Architecture & Technology
+
+| Layer | Stack | Location |
+| :--- | :--- | :--- |
+| **Frontend SPA** | React 18, Vite, Tailwind CSS, Lucide Icons | [`frontend/`](./frontend) |
+| **Backend API** | Django, Django REST Framework, `django-cors-headers` | [`backend/`](./backend) *(on `backend-agent` / integrated branches)* |
+| **AI Reasoning** | Google Gemini API (structured JSON + deterministic fallback) | `backend/fixflow/services/clients.py` |
+| **Database** | Supabase PostgreSQL (production) / SQLite (local dev) | `backend/config/settings.py` |
+| **Email Dispatch** | Resend API (post-approval only, with `Idempotency-Key`) | `backend/fixflow/services/clients.py` |
+
+See [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) and [`docs/API_CONTRACT.md`](./docs/API_CONTRACT.md) for state diagrams, component boundaries, and `/api/v1/` endpoint schemas.
+
+---
+
+## Setup Instructions
+
+### Prerequisites
+- **Node.js** `>= 20` and **npm** `>= 10`
+- **Python** `>= 3.11` (for running the Django backend locally)
+
+### 1. Frontend Setup (`frontend/`)
+```bash
+cd frontend
+npm install
+copy .env.example .env    # macOS/Linux: cp .env.example .env
+npm run dev               # Runs Vite dev server at http://localhost:5173
+```
+> **Demo Mode (Frontend Only):** To preview the UI workflow locally without a running Django backend, set `VITE_USE_MOCK_API=true` in `frontend/.env` or click **Enable Demo Mode** in the top navigation bar. Demo Mode is explicitly badged and never writes to PostgreSQL or sends real emails.
+
+### 2. Backend Setup (`backend/`, on integrated or backend branch)
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate   |   macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+copy .env.example .env    # Optional for local SQLite; fill keys as needed
+python manage.py migrate
+python manage.py runserver 8000
+```
+Verify backend health at `http://localhost:8000/api/v1/health/`.
+
+---
+
+## Environment Configuration
+
+**Never commit `.env` files or real credentials.** Use `.env.example` templates only.
+
+### Frontend (`frontend/.env.example`)
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `VITE_API_BASE_URL` | `http://localhost:8000/api/v1` | Public URL of the Django REST API. |
+| `VITE_USE_MOCK_API` | `false` | Set `true` only for explicit offline UI Demo Mode. |
+
+*Security note:* Never place `GEMINI_API_KEY`, `RESEND_API_KEY`, `DATABASE_URL`, or `APPROVAL_API_TOKEN` in `VITE_*` variables. If the backend enforces `X-Approval-Token`, operators enter it at runtime in the UI where it is kept strictly in React memory.
+
+### Backend (`backend/.env.example`)
+| Variable | Purpose |
+| :--- | :--- |
+| `DJANGO_SECRET_KEY` | Django cryptographic secret (must be non-default in production). |
+| `DJANGO_DEBUG` | `true` locally; must be `false` in production. |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated hostnames for production. |
+| `DATABASE_URL` | Supabase/PostgreSQL connection string (`postgres://...`); falls back to SQLite when empty. |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Optional Gemini credentials; falls back to deterministic classifier if unset. |
+| `RESEND_API_KEY` / `RESEND_FROM_EMAIL` | Optional Resend credentials; email dispatch fails honestly if unset when `send_email=true`. |
+| `CORS_ALLOWED_ORIGINS` | Allowed frontend origin(s), e.g., `http://localhost:5173` or deployed Vercel URL. |
+| `APPROVAL_API_TOKEN` | Shared token required via `X-Approval-Token` on `approve`, `reject`, and `retry-notification` (mandatory when `DJANGO_DEBUG=false`). |
+
+---
+
+## Testing & Build Commands
+
+### Frontend Tests & Production Build
+```bash
+cd frontend
+npm test        # Runs Vitest + React Testing Library suite (isolated mocked API / Demo Mode)
+npm run build   # Builds production bundle into frontend/dist/
+```
+
+### Backend Tests (when `backend/` is present)
+```bash
+cd backend
+python manage.py test fixflow.tests
+```
+*Note:* Automated frontend tests mock `fetch` or run against the local simulation store; automated backend tests mock Gemini and Resend unless `FIXFLOW_RUN_LIVE_INTEGRATION_TESTS=1` is set with real keys.
+
+---
+
+## Deployment Instructions
+
+1. **Database (Supabase)**: Create a Supabase PostgreSQL project, copy the connection string (`postgresql://...`), and run `python manage.py migrate` against it.
+2. **Backend (Render / Railway / Fly.io)**:
+   - Deploy `backend/` with `DJANGO_DEBUG=false`, a strong `DJANGO_SECRET_KEY`, explicit `DJANGO_ALLOWED_HOSTS`, `DATABASE_URL`, `GEMINI_API_KEY`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `APPROVAL_API_TOKEN`, and `CORS_ALLOWED_ORIGINS=<your-frontend-origin>`.
+   - Run `python manage.py check --deploy` to verify production settings.
+3. **Frontend (Vercel / Netlify)**:
+   - Set root directory to `frontend/`, build command `npm run build`, output directory `dist`.
+   - Set `VITE_API_BASE_URL=https://<your-backend-domain>/api/v1` and `VITE_USE_MOCK_API=false`.
+   - When approving or retrying notifications on a `DJANGO_DEBUG=false` backend, enter the `APPROVAL_API_TOKEN` in the UI's in-memory **Operator Approval Token** prompt.
+
+---
+
+## Known Limitations
+
+- **No Public Deployment Live in Repo Yet**: Hosting configurations and verified live URLs have not been added/deployed yet.
+- **Unverified Live External Credentials**: Gemini, Resend, and Supabase PostgreSQL integrations are implemented and test-covered with mocks, but live end-to-end execution requires valid runtime API keys and DB URL.
+- **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
+- **Duplicate Prevention Is Advisory**: Duplicate matches are surfaced in tool traces and warnings at the approval gate, rather than hard-blocking creation of a second work order.
+- **Synchronous Intake Latency**: `POST /api/v1/complaints/` runs planning and tool lookups synchronously before returning; the frontend configures a 45-second timeout to accommodate Gemini calls and retries.
