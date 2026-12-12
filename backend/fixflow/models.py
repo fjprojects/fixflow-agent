@@ -8,6 +8,7 @@ from .enums import (
     MaintenanceCategory,
     PriorityLevel,
     ToolExecutionStatus,
+    WorkOrderStatus,
 )
 
 
@@ -105,6 +106,9 @@ class WorkOrder(models.Model):
     sla_target_minutes = models.PositiveIntegerField()
     safety_notes = models.TextField(blank=True, default="")
     action_items = models.JSONField(default=list, blank=True)
+    status = models.CharField(
+        max_length=16, choices=WorkOrderStatus.choices, default=WorkOrderStatus.OPEN
+    )
     email_status = models.CharField(
         max_length=32,
         choices=EmailDispatchStatus.choices,

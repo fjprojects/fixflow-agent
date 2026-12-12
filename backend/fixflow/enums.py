@@ -64,6 +64,11 @@ class EmailDispatchStatus(models.TextChoices):
     FAILED = "failed", "Failed"
 
 
+class WorkOrderStatus(models.TextChoices):
+    OPEN = "OPEN", "Open"
+    CLOSED = "CLOSED", "Closed"
+
+
 class ToolExecutionStatus(models.TextChoices):
     PENDING = "pending", "Pending"
     RUNNING = "running", "Running"

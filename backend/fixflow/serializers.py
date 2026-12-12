@@ -155,6 +155,6 @@ class WorkOrderSerializer(serializers.ModelSerializer):
         fields = [
             "id", "work_order_number", "run_id", "title", "building", "room_or_zone",
             "category", "priority", "assigned_to_name", "assigned_to_email",
-            "sla_target_minutes", "safety_notes", "action_items",
+            "sla_target_minutes", "safety_notes", "action_items", "status",
             "email_status", "provider_message_id", "created_at",
         ]

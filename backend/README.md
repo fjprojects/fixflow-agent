@@ -55,8 +55,17 @@ approval actions unless `APPROVAL_API_TOKEN` is set. Copying
 - Intake and approval actions are rate-limited per user/IP
   (`FIXFLOW_INTAKE_RATE` / `FIXFLOW_APPROVAL_RATE`, default 100/hour).
 - Approving a work order that duplicates an existing incident
-  (counted once per distinct prior complaint) requires an explicit
-  override reason in `operator_notes`.
+  (same building + room + category, counted once per distinct prior
+  complaint) is **rejected with 409 `DUPLICATE_WORK_ORDER`** — details
+  name the matched work order(s) — unless the operator supplies an
+  explicit explanation in `operator_notes`, which is recorded in the
+  Approval audit row (`duplicate_override` on the run's approval
+  record). The check runs inside the approval transaction under a
+  per-location lock (PostgreSQL advisory lock; the run-row lock
+  elsewhere), so concurrent duplicates cannot bypass it. The draft in
+  the agent-run response carries `duplicate_matches`,
+  `duplicate_complaint_ids`, and identified `duplicate_work_orders`
+  (id, number, status, location).
 
 Frontend (separate folder, not modified by the backend work):
 with `VITE_USE_MOCK_API=false` the React app talks to this API at
@@ -68,7 +77,7 @@ with `VITE_USE_MOCK_API=false` the React app talks to this API at
 python manage.py test fixflow.tests
 ```
 
-70 tests (2 live-integration tests and 1 PostgreSQL-only concurrency
+72 tests (2 live-integration tests and 1 PostgreSQL-only concurrency
 test skip by default). All external services are mocked in automated
 tests; no real email is sent and no real Gemini call is made.
 Real-credential checks can be enabled manually (see

@@ -19,6 +19,18 @@ class ApiConflict(APIException):
         super().__init__(detail=detail or self.default_detail)
 
 
+class ApiDuplicate(APIException):
+    """409 DUPLICATE_WORK_ORDER: an unresolved duplicate exists and no
+    explicit override explanation was provided (SEC-23 enforcement)."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_code = "DUPLICATE_WORK_ORDER"
+
+    def __init__(self, detail=None, details=None):
+        self.details = details or {}
+        super().__init__(detail=detail or "Duplicate work order already exists for this location.")
+
+
 class ApiForbidden(APIException):
     status_code = status.HTTP_403_FORBIDDEN
     default_code = "PERMISSION_DENIED"
@@ -47,6 +59,10 @@ def exception_handler(exc, context):
         return response
 
     status_code = response.status_code
+    if isinstance(exc, ApiDuplicate):
+        return error_response(
+            status_code, "DUPLICATE_WORK_ORDER", str(exc.detail), exc.details
+        )
     if isinstance(exc, ApiConflict):
         return error_response(
             status_code,
