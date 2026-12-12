@@ -42,7 +42,7 @@ function formatDetails(details) {
     .join(' | ');
 }
 
-function buildHttpErrorMessage(status, rawMessage, details, retryAfterSeconds) {
+function buildHttpErrorMessage(status, code, rawMessage, details, retryAfterSeconds) {
   if (status === 401) {
     return rawMessage || 'Authentication required (401). Please provide valid credentials.';
   }
@@ -53,6 +53,9 @@ function buildHttpErrorMessage(status, rawMessage, details, retryAfterSeconds) {
     );
   }
   if (status === 409) {
+    if (code === 'DUPLICATE_WORK_ORDER') {
+      return rawMessage || 'Duplicate work order detected (409). An existing work order already covers this location.';
+    }
     const current = details?.current_state ? ` (current state: ${details.current_state})` : '';
     return `${rawMessage || 'State conflict (409).'}${current}`;
   }
@@ -154,11 +157,13 @@ export async function apiRequest(
       const retryAfterNum = retryAfterRaw ? Number(retryAfterRaw) : null;
       const retryAfterSeconds = Number.isFinite(retryAfterNum) && retryAfterNum > 0 ? retryAfterNum : null;
 
+      const errorCode = errPayload.code || `HTTP_${response.status}`;
       const apiErr = new ApiError({
         status: response.status,
-        code: errPayload.code || `HTTP_${response.status}`,
+        code: errorCode,
         message: buildHttpErrorMessage(
           response.status,
+          errorCode,
           errPayload.message || response.statusText,
           errPayload.details ?? null,
           retryAfterSeconds

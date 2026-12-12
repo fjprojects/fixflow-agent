@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Check, KeyRound, Mail, ShieldCheck, X } from 'lucide-react';
-import { AGENT_STATES, PRIORITY_LEVELS, getDepartmentLabel } from '../types/agent';
+import { AlertTriangle, Check, KeyRound, Mail, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import {
+  AGENT_STATES,
+  PRIORITY_LEVELS,
+  extractDuplicateContext,
+  getDepartmentLabel,
+} from '../types/agent';
 import { OperatorTokenPrompt } from './OperatorTokenPrompt';
 
 export function ApprovalReviewCard({
@@ -25,6 +30,10 @@ export function ApprovalReviewCard({
   // Safety default: NEVER authorize email dispatch automatically.
   const [sendEmail, setSendEmail] = useState(false);
 
+  // Duplicate override state: blocked by default when duplicates exist
+  const [overrideDuplicate, setOverrideDuplicate] = useState(false);
+  const [overrideExplanation, setOverrideExplanation] = useState('');
+
   const [showTokenInput, setShowTokenInput] = useState(false);
   const [showConfirmApprove, setShowConfirmApprove] = useState(false);
   const [showRejectBox, setShowRejectBox] = useState(false);
@@ -38,6 +47,8 @@ export function ApprovalReviewCard({
     setAssignedEmail(draft.assigned_to_email || '');
     setSafetyNotes(draft.safety_notes || '');
     setSendEmail(false);
+    setOverrideDuplicate(false);
+    setOverrideExplanation('');
     setShowConfirmApprove(false);
     setShowRejectBox(false);
     setRejectReason('');
@@ -55,17 +66,24 @@ export function ApprovalReviewCard({
   }
 
   const departmentLabel = getDepartmentLabel(draft.category);
-  const hasDuplicates =
-    (typeof draft.duplicate_matches === 'number' && draft.duplicate_matches > 0) ||
-    (run?.tool_executions || []).some(
-      (t) =>
-        (t.tool_name === 'check_open_work_orders' || t.tool_name === 'search_existing_complaints') &&
-        Number(t.output?.open_matches || t.output?.match_count || 0) > 0
-    );
+  const dupContext = extractDuplicateContext(run);
+  const hasDuplicates = dupContext.hasDuplicates;
+  const isOrdinaryApproveBlocked = isAwaiting && hasDuplicates && !overrideDuplicate;
+  const effectiveOperatorNotes = hasDuplicates ? overrideExplanation.trim() : operatorNotes.trim();
 
   function handleRequestApproveConfirmation() {
     if (!approvedBy.trim()) {
       setLocalError('Approver name is required.');
+      return;
+    }
+    if (hasDuplicates && !overrideDuplicate) {
+      setLocalError(
+        'Duplicate work order creation is blocked by default. Enable Exceptional Duplicate Override with an explanation, or reject this draft.'
+      );
+      return;
+    }
+    if (hasDuplicates && overrideDuplicate && !overrideExplanation.trim()) {
+      setLocalError('A non-empty override explanation is required before approving a duplicate work order.');
       return;
     }
     setLocalError('');
@@ -85,7 +103,7 @@ export function ApprovalReviewCard({
         assigned_to_email: assignedEmail.trim(),
         safety_notes: safetyNotes.trim(),
       },
-      operator_notes: operatorNotes.trim(),
+      operator_notes: effectiveOperatorNotes,
     });
   }
 
@@ -128,16 +146,106 @@ export function ApprovalReviewCard({
         </span>
       </div>
 
-      {hasDuplicates && isAwaiting && (
+      {/* Prominent Duplicate Prevention Warning */}
+      {hasDuplicates && (
         <div
-          role="status"
-          className="mb-4 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100"
+          role="region"
+          aria-label="Duplicate work order warning"
+          className="mb-4 space-y-3 rounded-xl border-2 border-rose-300 bg-rose-50/80 p-4 text-xs text-rose-950 dark:border-rose-700 dark:bg-rose-950/40 dark:text-rose-100"
         >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-          <div>
-            <span className="font-semibold">Potential Duplicate Detected:</span> Existing complaint or open
-            work-order match found at {draft.building} ({draft.room_or_zone}). Verify the tool trace before approving.
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
+            <div>
+              <h4 className="text-sm font-semibold text-rose-950 dark:text-rose-100">
+                Duplicate Work Order Warning — Approval Blocked by Default
+              </h4>
+              <p className="mt-1 text-xs text-rose-900 dark:text-rose-200">
+                {dupContext.duplicateCount} prior incident match(es) detected at{' '}
+                <strong>{dupContext.location}</strong>. Creating another work order may be unnecessary
+                and risks dispatching duplicate maintenance crews for the same issue. A duplicate work
+                order will <strong>not</strong> be created by default.
+              </p>
+            </div>
           </div>
+
+          {dupContext.workOrders.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-800 dark:text-rose-300">
+                Existing Work Orders at This Location
+              </p>
+              <ul className="space-y-2">
+                {dupContext.workOrders.map((wo) => (
+                  <li
+                    key={wo.work_order_id || wo.work_order_number}
+                    className="rounded-lg border border-rose-200 bg-white p-3 text-xs text-slate-800 dark:border-rose-800/80 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {wo.work_order_number}
+                      </span>
+                      <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                        Active / Persisted Work Order · {wo.priority}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-medium text-slate-900 dark:text-white">{wo.title}</p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      Location: {dupContext.location} · Created:{' '}
+                      {wo.created_at ? new Date(wo.created_at).toLocaleString() : 'Recorded'}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {dupContext.activeRuns.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-800 dark:text-rose-300">
+                Active In-Progress Triage Runs
+              </p>
+              <ul className="space-y-1.5">
+                {dupContext.activeRuns.map((ar) => (
+                  <li
+                    key={ar.run_id}
+                    className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs text-slate-800 dark:border-rose-800/80 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <span className="font-mono font-semibold">{ar.run_id}</span> · Status:{' '}
+                    <strong>{ar.state}</strong> · Location: {dupContext.location}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {dupContext.priorComplaints.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-800 dark:text-rose-300">
+                Matching Prior Complaints
+              </p>
+              <ul className="space-y-1.5">
+                {dupContext.priorComplaints.map((mc) => (
+                  <li
+                    key={mc.complaint_id}
+                    className="rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs text-slate-700 dark:border-rose-800/80 dark:bg-slate-900 dark:text-slate-300"
+                  >
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      {dupContext.location}:
+                    </span>{' '}
+                    {mc.description_preview}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {dupContext.workOrders.length === 0 &&
+            dupContext.activeRuns.length === 0 &&
+            dupContext.priorComplaints.length === 0 && (
+              <p className="rounded-lg border border-rose-200 bg-white p-2.5 text-xs text-slate-700 dark:border-rose-800 dark:bg-slate-900 dark:text-slate-300">
+                Backend flagged <code>duplicate_matches: {dupContext.duplicateCount}</code> at{' '}
+                {dupContext.location}. Inspect tool trace or complaint history for full record details.
+              </p>
+            )}
         </div>
       )}
 
@@ -331,21 +439,74 @@ export function ApprovalReviewCard({
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
-            <div>
-              <label htmlFor="operator_notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Operator Notes (optional)
-              </label>
-              <input
-                id="operator_notes"
-                type="text"
-                value={operatorNotes}
-                disabled={isActing}
-                onChange={(e) => setOperatorNotes(e.target.value)}
-                placeholder="e.g., Lab cleared; dispatch priority confirmed."
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-              />
-            </div>
+
+            {!hasDuplicates && (
+              <div>
+                <label htmlFor="operator_notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Operator Notes (optional)
+                </label>
+                <input
+                  id="operator_notes"
+                  type="text"
+                  value={operatorNotes}
+                  disabled={isActing}
+                  onChange={(e) => setOperatorNotes(e.target.value)}
+                  placeholder="e.g., Lab cleared; dispatch priority confirmed."
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+            )}
           </div>
+
+          {/* Exceptional Duplicate Override Control */}
+          {hasDuplicates && (
+            <div className="space-y-3 rounded-lg border border-amber-300 bg-amber-50/70 p-3.5 text-xs dark:border-amber-700 dark:bg-amber-950/40">
+              <label className="flex cursor-pointer items-start gap-2.5 text-amber-950 dark:text-amber-100">
+                <input
+                  type="checkbox"
+                  checked={overrideDuplicate}
+                  disabled={isActing}
+                  onChange={(e) => {
+                    setOverrideDuplicate(e.target.checked);
+                    setShowConfirmApprove(false);
+                    setLocalError('');
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded border-amber-500 text-slate-900"
+                />
+                <span>
+                  <span className="font-semibold">
+                    Override duplicate block (exceptional approval)
+                  </span>
+                  <span className="block text-[11px] text-amber-900 dark:text-amber-200">
+                    Ordinary approval is disabled while unresolved duplicates exist. Check this only if a separate work order is genuinely required.
+                  </span>
+                </span>
+              </label>
+
+              {overrideDuplicate && (
+                <div>
+                  <label
+                    htmlFor="duplicate_override_reason"
+                    className="block text-xs font-semibold text-amber-950 dark:text-amber-100"
+                  >
+                    Duplicate Override Explanation (required — submitted as operator_notes)
+                  </label>
+                  <textarea
+                    id="duplicate_override_reason"
+                    rows={2}
+                    disabled={isActing}
+                    value={overrideExplanation}
+                    onChange={(e) => {
+                      setOverrideExplanation(e.target.value);
+                      if (localError) setLocalError('');
+                    }}
+                    placeholder="Explain why an additional work order is required despite existing match(es)..."
+                    className="mt-1 w-full rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-amber-700 dark:bg-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {onChangeApprovalToken && (
             <div>
@@ -377,16 +538,31 @@ export function ApprovalReviewCard({
           {showConfirmApprove && (
             <div
               role="alertdialog"
-              aria-label="Confirm irreversible approval action"
+              aria-label={
+                hasDuplicates
+                  ? 'Confirm duplicate override approval'
+                  : 'Confirm irreversible approval action'
+              }
               className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-100"
             >
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
                 <div className="flex-1">
-                  <p className="font-semibold">Confirm Work Order Execution</p>
+                  <p className="font-semibold">
+                    {hasDuplicates
+                      ? 'Confirm Exceptional Duplicate Override & Execution'
+                      : 'Confirm Work Order Execution'}
+                  </p>
                   <p className="mt-0.5">
                     This action cannot be undone. It will persist work order ({priority}) for{' '}
                     <strong>{assignedName || 'Unassigned'}</strong>
+                    {hasDuplicates ? (
+                      <>
+                        {' '}
+                        despite existing duplicate match(es) at <strong>{dupContext.location}</strong>{' '}
+                        (override reason: &ldquo;{effectiveOperatorNotes}&rdquo;)
+                      </>
+                    ) : null}
                     {sendEmail
                       ? ` and immediately send a Resend email to ${assignedEmail || 'recipient'}.`
                       : ' without sending any external email.'}
@@ -456,9 +632,11 @@ export function ApprovalReviewCard({
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs text-slate-600 dark:text-slate-400">
-              {sendEmail
-                ? 'Approval will create the work order and authorize Resend email dispatch.'
-                : 'Approval will create the work order without sending any email.'}
+              {isOrdinaryApproveBlocked
+                ? 'Blocked: duplicate work order exists. Reject draft or authorize an exceptional override.'
+                : sendEmail
+                  ? 'Approval will create the work order and authorize Resend email dispatch.'
+                  : 'Approval will create the work order without sending any email.'}
             </span>
 
             <div className="flex items-center gap-2">
@@ -480,12 +658,18 @@ export function ApprovalReviewCard({
               {!showConfirmApprove && (
                 <button
                   type="button"
-                  disabled={isActing}
+                  disabled={isOrdinaryApproveBlocked || isActing}
                   onClick={handleRequestApproveConfirmation}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{isActing ? 'Submitting...' : 'Approve & Execute'}</span>
+                  <span>
+                    {isActing
+                      ? 'Submitting...'
+                      : hasDuplicates && overrideDuplicate
+                        ? 'Override & Approve'
+                        : 'Approve & Execute'}
+                  </span>
                 </button>
               )}
             </div>
