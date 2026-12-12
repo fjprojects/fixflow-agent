@@ -32,6 +32,7 @@ function nowIso() {
 
 export function createSimulationStore() {
   const runs = new Map();
+  const finalizedWorkOrders = [];
   let woCounter = 41;
 
   function buildPlan(complaint) {
@@ -101,6 +102,13 @@ export function createSimulationStore() {
     if (run.state === AGENT_STATES.EXECUTING_TOOLS) {
       run.state = AGENT_STATES.DRAFT_READY;
       run.plan = run.plan.map((s) => ({ ...s, status: 'completed' }));
+
+      const matchingOpenWorkOrders = finalizedWorkOrders.filter(
+        (wo) =>
+          wo.building.toLowerCase() === complaint.building.toLowerCase() &&
+          wo.room_or_zone.toLowerCase() === complaint.room_or_zone.toLowerCase()
+      );
+
       run.tool_executions = [
         ...run.tool_executions,
         {
@@ -109,7 +117,10 @@ export function createSimulationStore() {
           arguments: { building: complaint.building, room_or_zone: complaint.room_or_zone },
           status: 'completed',
           duration_ms: 64,
-          output: { open_matches: 0 },
+          output: {
+            open_matches: matchingOpenWorkOrders.length,
+            matched_work_orders: matchingOpenWorkOrders.map((wo) => wo.work_order_number),
+          },
           executed_at: nowIso(),
         },
         {
@@ -172,6 +183,7 @@ export function createSimulationStore() {
       woCounter += 1;
       const woNum = `SIM-WO-2026-${String(woCounter).padStart(4, '0')}`;
       const woId = makeId('wo');
+      const completedAt = nowIso();
       const emailAuthorized = Boolean(run.approval?.send_email_authorized);
       const emailStatus = emailAuthorized ? 'sent' : 'skipped_by_user';
 
@@ -180,7 +192,7 @@ export function createSimulationStore() {
           ...run.email_preview,
           status: 'sent',
           provider_message_id: `sim_re_${woCounter}x9a`,
-          sent_at: nowIso(),
+          sent_at: completedAt,
         };
       } else {
         run.email_preview = {
@@ -197,18 +209,18 @@ export function createSimulationStore() {
           {
             name: 'work_order_persisted',
             passed: true,
-            detail: `[SIMULATED] Recorded draft outcome as ${woNum} in local preview memory (no PostgreSQL write).`,
+            detail: `[DEMO MODE] Recorded draft outcome as ${woNum} in local preview memory (no PostgreSQL write).`,
           },
           {
             name: 'sla_timer_started',
             passed: true,
-            detail: `[SIMULATED] ${run.draft_work_order.sla_target_minutes}-minute ${run.draft_work_order.priority} SLA target validated.`,
+            detail: `[DEMO MODE] ${run.draft_work_order.sla_target_minutes}-minute ${run.draft_work_order.priority} SLA target validated.`,
           },
           {
             name: 'email_dispatch_verified',
             passed: true,
             detail: emailAuthorized
-              ? `[SIMULATED] Email preview marked as simulated send (${run.email_preview.provider_message_id}) — no real Resend email dispatched.`
+              ? `[DEMO MODE] Email preview marked as simulated send (${run.email_preview.provider_message_id}) — no real Resend email dispatched.`
               : 'Skipped by operator — no email dispatched.',
           },
         ],
@@ -218,14 +230,29 @@ export function createSimulationStore() {
         work_order_id: woId,
         work_order_number: woNum,
         summary: emailAuthorized
-          ? `[SIMULATED] ${woNum} finalized for ${run.draft_work_order.assigned_to_name}; email simulated only.`
-          : `[SIMULATED] ${woNum} finalized for ${run.draft_work_order.assigned_to_name}; email skipped by operator.`,
+          ? `[DEMO MODE] ${woNum} finalized for ${run.draft_work_order.assigned_to_name}; email simulated only.`
+          : `[DEMO MODE] ${woNum} finalized for ${run.draft_work_order.assigned_to_name}; email skipped by operator.`,
         email_status: emailStatus,
-        completed_at: nowIso(),
+        completed_at: completedAt,
       };
 
+      finalizedWorkOrders.unshift({
+        id: woId,
+        work_order_number: woNum,
+        run_id: run.id,
+        title: run.draft_work_order.title,
+        building: run.draft_work_order.building,
+        room_or_zone: run.draft_work_order.room_or_zone,
+        category: run.draft_work_order.category,
+        priority: run.draft_work_order.priority,
+        assigned_to_name: run.draft_work_order.assigned_to_name,
+        email_status: emailStatus,
+        created_at: completedAt,
+        is_simulated: true,
+      });
+
       run.state = AGENT_STATES.COMPLETED;
-      run.updated_at = nowIso();
+      run.updated_at = completedAt;
       return run;
     }
 
@@ -236,12 +263,12 @@ export function createSimulationStore() {
     async checkHealth() {
       return {
         status: 'ok',
-        service: 'fixflow-local-simulation',
+        service: 'fixflow-local-demo',
         timestamp: nowIso(),
         dependencies: {
-          database: 'simulated',
+          database: 'demo_memory',
           gemini: 'simulated',
-          resend: 'disabled_in_simulation',
+          resend: 'disabled_in_demo_mode',
         },
       };
     },
@@ -295,8 +322,8 @@ export function createSimulationStore() {
       };
     },
 
-    async listComplaints() {
-      const results = Array.from(runs.values())
+    async listComplaints(params = {}) {
+      let results = Array.from(runs.values())
         .sort((a, b) => new Date(b.run.created_at) - new Date(a.run.created_at))
         .map(({ run }) => ({
           id: run.complaint.id,
@@ -312,13 +339,24 @@ export function createSimulationStore() {
           },
         }));
 
+      if (params.state) {
+        results = results.filter((item) => item.latest_run?.state === params.state);
+      }
+
       return { count: results.length, next: null, previous: null, results };
+    },
+
+    async listWorkOrders() {
+      return {
+        count: finalizedWorkOrders.length,
+        results: structuredClone(finalizedWorkOrders),
+      };
     },
 
     async getAgentRun(runId) {
       const record = runs.get(runId);
       if (!record) {
-        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Demo run not found.' });
       }
       advanceRun(record);
       return structuredClone(record.run);
@@ -327,7 +365,7 @@ export function createSimulationStore() {
     async approveRun(runId, payload) {
       const record = runs.get(runId);
       if (!record) {
-        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Demo run not found.' });
       }
       const { run } = record;
       if (run.state !== AGENT_STATES.AWAITING_APPROVAL) {
@@ -370,7 +408,7 @@ export function createSimulationStore() {
     async rejectRun(runId, payload) {
       const record = runs.get(runId);
       if (!record) {
-        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Demo run not found.' });
       }
       const { run } = record;
       if (run.state !== AGENT_STATES.AWAITING_APPROVAL) {
@@ -395,7 +433,14 @@ export function createSimulationStore() {
     async retryRun(runId) {
       const record = runs.get(runId);
       if (!record) {
-        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Simulated run not found.' });
+        throw new ApiError({ status: 404, code: 'NOT_FOUND', message: 'Demo run not found.' });
+      }
+      if (record.run.state !== AGENT_STATES.FAILED) {
+        throw new ApiError({
+          status: 409,
+          code: 'INVALID_STATE_TRANSITION',
+          message: `Run cannot be retried while in state ${record.run.state}.`,
+        });
       }
       record.run.state = AGENT_STATES.RECEIVED;
       record.run.error = null;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Check, Mail, ShieldCheck, X } from 'lucide-react';
-import { AGENT_STATES, PRIORITY_LEVELS } from '../types/agent';
+import { AlertTriangle, Check, Mail, ShieldCheck, X } from 'lucide-react';
+import { AGENT_STATES, PRIORITY_LEVELS, getDepartmentLabel } from '../types/agent';
 
 export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
   const draft = run?.draft_work_order;
@@ -16,6 +16,7 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
   // Safety default: NEVER authorize email dispatch automatically.
   const [sendEmail, setSendEmail] = useState(false);
 
+  const [showConfirmApprove, setShowConfirmApprove] = useState(false);
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
   const [localError, setLocalError] = useState('');
@@ -27,6 +28,7 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
     setAssignedEmail(draft.assigned_to_email || '');
     setSafetyNotes(draft.safety_notes || '');
     setSendEmail(false);
+    setShowConfirmApprove(false);
     setShowRejectBox(false);
     setRejectReason('');
     setLocalError('');
@@ -36,12 +38,21 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
     return null;
   }
 
-  async function handleApproveClick() {
+  const departmentLabel = getDepartmentLabel(draft.category);
+
+  function handleRequestApproveConfirmation() {
     if (!approvedBy.trim()) {
       setLocalError('Approver name is required.');
       return;
     }
     setLocalError('');
+    setShowRejectBox(false);
+    setShowConfirmApprove(true);
+  }
+
+  async function handleConfirmedApprove() {
+    setLocalError('');
+    setShowConfirmApprove(false);
     await onApprove(run.id, {
       approved_by: approvedBy.trim(),
       send_email: sendEmail,
@@ -70,37 +81,68 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
   return (
     <section
       aria-label="Draft work order and approval gate"
-      className={`rounded-xl border bg-white p-5 shadow-sm ${
-        isAwaiting ? 'border-amber-300 ring-2 ring-amber-100' : 'border-slate-200'
+      className={`rounded-xl border bg-white p-5 shadow-sm dark:bg-slate-900 ${
+        isAwaiting
+          ? 'border-amber-300 ring-2 ring-amber-100 dark:border-amber-700 dark:ring-amber-900/40'
+          : 'border-slate-200 dark:border-slate-800'
       }`}
     >
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-2">
-          <ShieldCheck className="h-5 w-5 text-amber-600" aria-hidden="true" />
+          <ShieldCheck className="h-5 w-5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
           <div>
-            <h3 className="text-base font-semibold text-slate-900">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
               Draft Work Order &amp; Human Approval Gate
             </h3>
-            <p className="text-xs text-slate-500">
-              {draft.building} — {draft.room_or_zone} · Category: {draft.category} · SLA:{' '}
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {draft.building} — {draft.room_or_zone} · Target Department: {departmentLabel} · SLA:{' '}
               {draft.sla_target_minutes} min
             </p>
           </div>
         </div>
-        <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+        <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
           {draft.title}
         </span>
       </div>
 
+      {/* Proposed Action & Consequences Summary */}
+      <div className="mb-4 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-800/50 sm:grid-cols-3">
+        <div>
+          <span className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Proposed Action
+          </span>
+          <p className="mt-1 font-medium text-slate-900 dark:text-white">
+            Create {priority} work order &amp; assign to {assignedName || 'Unassigned'}
+          </p>
+        </div>
+        <div>
+          <span className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Target Department
+          </span>
+          <p className="mt-1 font-medium text-slate-900 dark:text-white">
+            {departmentLabel} ({draft.category})
+          </p>
+        </div>
+        <div>
+          <span className="font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Potential Consequences
+          </span>
+          <p className="mt-1 text-slate-700 dark:text-slate-300">
+            Persists work order in PostgreSQL, starts {draft.sla_target_minutes}-min SLA timer
+            {sendEmail ? ', and dispatches Resend email externally.' : ' (no email sent).'}
+          </p>
+        </div>
+      </div>
+
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
             Work Order Draft Fields
           </h4>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="wo_priority" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="wo_priority" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Priority
               </label>
               <select
@@ -108,7 +150,7 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 disabled={!isAwaiting || isActing}
                 value={priority}
                 onChange={(e) => setPriority(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:disabled:bg-slate-800"
               >
                 {PRIORITY_LEVELS.map((p) => (
                   <option key={p} value={p}>
@@ -119,7 +161,7 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
             </div>
 
             <div>
-              <label htmlFor="wo_assignee" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="wo_assignee" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Assigned Technician
               </label>
               <input
@@ -128,13 +170,13 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 disabled={!isAwaiting || isActing}
                 value={assignedName}
                 onChange={(e) => setAssignedName(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:disabled:bg-slate-800"
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label htmlFor="wo_assignee_email" className="block text-xs font-medium text-slate-700">
-                Technician Email
+              <label htmlFor="wo_assignee_email" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Notification Recipient Email
               </label>
               <input
                 id="wo_assignee_email"
@@ -142,12 +184,12 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 disabled={!isAwaiting || isActing}
                 value={assignedEmail}
                 onChange={(e) => setAssignedEmail(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:disabled:bg-slate-800"
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label htmlFor="wo_safety_notes" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="wo_safety_notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Safety &amp; Isolation Notes
               </label>
               <textarea
@@ -156,17 +198,17 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 disabled={!isAwaiting || isActing}
                 value={safetyNotes}
                 onChange={(e) => setSafetyNotes(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:disabled:bg-slate-800"
               />
             </div>
           </div>
 
           {Array.isArray(draft.action_items) && draft.action_items.length > 0 && (
             <div>
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Proposed Action Checklist
               </span>
-              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
+              <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700 dark:text-slate-300">
                 {draft.action_items.map((item, i) => (
                   <li key={i}>{item}</li>
                 ))}
@@ -175,56 +217,60 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
           )}
         </div>
 
-        <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
-              <Mail className="h-4 w-4 text-slate-600" aria-hidden="true" />
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+              <Mail className="h-4 w-4 text-slate-600 dark:text-slate-300" aria-hidden="true" />
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                 Resend Email Preview
               </h4>
             </div>
-            <span className="rounded bg-white px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-600 border border-slate-200">
+            <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
               {emailPreview?.status || 'not_sent'}
             </span>
           </div>
 
           {emailPreview ? (
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
+            <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
               <p>
-                <span className="font-semibold text-slate-900">To:</span>{' '}
+                <span className="font-semibold text-slate-900 dark:text-white">To:</span>{' '}
                 {(assignedEmail ? [assignedEmail] : emailPreview.to || []).join(', ')}
               </p>
               {emailPreview.cc?.length > 0 && (
                 <p>
-                  <span className="font-semibold text-slate-900">CC:</span>{' '}
+                  <span className="font-semibold text-slate-900 dark:text-white">CC:</span>{' '}
                   {emailPreview.cc.join(', ')}
                 </p>
               )}
               <p>
-                <span className="font-semibold text-slate-900">Subject:</span> {emailPreview.subject}
+                <span className="font-semibold text-slate-900 dark:text-white">Subject:</span>{' '}
+                {emailPreview.subject}
               </p>
-              <pre className="whitespace-pre-wrap rounded bg-slate-50 p-2 font-sans text-xs text-slate-700 border border-slate-100">
+              <pre className="whitespace-pre-wrap rounded border border-slate-100 bg-slate-50 p-2 font-sans text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                 {emailPreview.body_text}
               </pre>
             </div>
           ) : (
-            <p className="text-xs text-slate-500">No email preview drafted.</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">No email preview drafted.</p>
           )}
 
           {isAwaiting && (
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-100">
               <input
                 type="checkbox"
                 checked={sendEmail}
                 disabled={isActing}
-                onChange={(e) => setSendEmail(e.target.checked)}
+                onChange={(e) => {
+                  setSendEmail(e.target.checked);
+                  setShowConfirmApprove(false);
+                }}
                 className="mt-0.5 h-4 w-4 rounded border-amber-400 text-slate-900"
               />
               <span>
                 <span className="font-semibold">
                   Authorize sending notification email via Resend API
                 </span>
-                <span className="block text-[11px] text-amber-900">
+                <span className="block text-[11px] text-amber-900 dark:text-amber-200">
                   Leave unchecked to save the approved work order without dispatching any email.
                 </span>
               </span>
@@ -234,10 +280,10 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
       </div>
 
       {isAwaiting ? (
-        <div className="mt-4 space-y-3 border-t border-slate-200 pt-4">
+        <div className="mt-4 space-y-3 border-t border-slate-200 pt-4 dark:border-slate-800">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
-              <label htmlFor="approved_by" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="approved_by" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Approving Operator
               </label>
               <input
@@ -246,11 +292,11 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 value={approvedBy}
                 disabled={isActing}
                 onChange={(e) => setApprovedBy(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
             <div>
-              <label htmlFor="operator_notes" className="block text-xs font-medium text-slate-700">
+              <label htmlFor="operator_notes" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Operator Notes (optional)
               </label>
               <input
@@ -260,14 +306,54 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 disabled={isActing}
                 onChange={(e) => setOperatorNotes(e.target.value)}
                 placeholder="e.g., Lab cleared; dispatch priority confirmed."
-                className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
           </div>
 
+          {showConfirmApprove && (
+            <div
+              role="alertdialog"
+              aria-label="Confirm irreversible approval action"
+              className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-100"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+                <div className="flex-1">
+                  <p className="font-semibold">Confirm Work Order Execution</p>
+                  <p className="mt-0.5">
+                    This action cannot be undone. It will persist work order ({priority}) for{' '}
+                    <strong>{assignedName || 'Unassigned'}</strong>
+                    {sendEmail
+                      ? ` and immediately send a Resend email to ${assignedEmail || 'recipient'}.`
+                      : ' without sending any external email.'}
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isActing}
+                      onClick={handleConfirmedApprove}
+                      className="rounded-lg bg-emerald-700 px-3.5 py-1.5 font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+                    >
+                      {isActing ? 'Executing...' : 'Confirm & Execute'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isActing}
+                      onClick={() => setShowConfirmApprove(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      Go Back
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {showRejectBox && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 space-y-2">
-              <label htmlFor="reject_reason" className="block text-xs font-semibold text-rose-900">
+            <div className="space-y-2 rounded-lg border border-rose-200 bg-rose-50 p-3 dark:border-rose-800 dark:bg-rose-950/50">
+              <label htmlFor="reject_reason" className="block text-xs font-semibold text-rose-900 dark:text-rose-200">
                 Rejection Reason (required to halt without side effects)
               </label>
               <textarea
@@ -276,7 +362,7 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 placeholder="Explain why this draft work order should not be executed..."
-                className="w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs"
+                className="w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs dark:border-rose-700 dark:bg-slate-900 dark:text-white"
               />
               <div className="flex items-center gap-2">
                 <button
@@ -291,7 +377,7 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                   type="button"
                   disabled={isActing}
                   onClick={() => setShowRejectBox(false)}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 >
                   Cancel
                 </button>
@@ -300,13 +386,13 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
           )}
 
           {localError && (
-            <p role="alert" className="text-xs font-medium text-rose-700">
+            <p role="alert" className="text-xs font-medium text-rose-700 dark:text-rose-300">
               {localError}
             </p>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-slate-600">
+            <span className="text-xs text-slate-600 dark:text-slate-400">
               {sendEmail
                 ? 'Approval will create the work order and authorize Resend email dispatch.'
                 : 'Approval will create the work order without sending any email.'}
@@ -317,30 +403,35 @@ export function ApprovalReviewCard({ run, onApprove, onReject, isActing }) {
                 <button
                   type="button"
                   disabled={isActing}
-                  onClick={() => setShowRejectBox(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                  onClick={() => {
+                    setShowConfirmApprove(false);
+                    setShowRejectBox(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-300 dark:hover:bg-rose-950/60"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Reject Draft</span>
                 </button>
               )}
 
-              <button
-                type="button"
-                disabled={isActing}
-                onClick={handleApproveClick}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
-              >
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{isActing ? 'Submitting...' : 'Approve & Execute'}</span>
-              </button>
+              {!showConfirmApprove && (
+                <button
+                  type="button"
+                  disabled={isActing}
+                  onClick={handleRequestApproveConfirmation}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isActing ? 'Submitting...' : 'Approve & Execute'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
       ) : (
         run.approval && (
-          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
-            <span className="font-semibold text-slate-900">Decision Recorded:</span>{' '}
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+            <span className="font-semibold text-slate-900 dark:text-white">Decision Recorded:</span>{' '}
             {run.approval.decision} by {run.approval.decided_by} · Email authorized:{' '}
             {run.approval.send_email_authorized ? 'Yes' : 'No'}
             {run.approval.operator_notes ? ` · Notes: "${run.approval.operator_notes}"` : ''}

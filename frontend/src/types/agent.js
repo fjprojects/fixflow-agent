@@ -34,15 +34,23 @@ export const TERMINAL_STATES = new Set([
 export const PRIORITY_LEVELS = ['LOW', 'MEDIUM', 'HIGH', 'EMERGENCY'];
 
 export const MAINTENANCE_CATEGORIES = [
-  { value: 'PLUMBING', label: 'Plumbing' },
-  { value: 'ELECTRICAL', label: 'Electrical' },
-  { value: 'HVAC', label: 'HVAC / Climate' },
-  { value: 'STRUCTURAL', label: 'Structural' },
-  { value: 'IT_NETWORK', label: 'IT / Network' },
-  { value: 'SAFETY_SECURITY', label: 'Safety & Security' },
-  { value: 'CUSTODIAL', label: 'Custodial' },
-  { value: 'OTHER', label: 'Other' },
+  { value: 'PLUMBING', label: 'Plumbing', mlLabel: 'പ്ലംബിംഗ് (Plumbing)', department: 'Plumbing & Water Systems' },
+  { value: 'ELECTRICAL', label: 'Electrical', mlLabel: 'ഇലക്ട്രിക്കൽ (Electrical)', department: 'Electrical Engineering' },
+  { value: 'HVAC', label: 'HVAC / Climate', mlLabel: 'എച്ച്‌വി‌എസി / എസി (HVAC)', department: 'HVAC & Mechanical' },
+  { value: 'STRUCTURAL', label: 'Structural', mlLabel: 'നിർമ്മാണ / സ്ട്രക്ചറൽ (Structural)', department: 'Civil & Structural' },
+  { value: 'IT_NETWORK', label: 'IT / Network', mlLabel: 'ഐടി / നെറ്റ്‌വർക്ക് (IT)', department: 'Campus IT & Networking' },
+  { value: 'SAFETY_SECURITY', label: 'Safety & Security', mlLabel: 'സുരക്ഷ (Safety)', department: 'Campus Safety & Security' },
+  { value: 'CUSTODIAL', label: 'Custodial', mlLabel: 'ശുചീകരണം (Custodial)', department: 'Custodial Services' },
+  { value: 'OTHER', label: 'Other', mlLabel: 'മറ്റുള്ളവ (Other)', department: 'Campus Operations Desk' },
 ];
+
+export function getDepartmentLabel(category) {
+  return (
+    MAINTENANCE_CATEGORIES.find((c) => c.value === category)?.department ||
+    category ||
+    'Unassigned Department'
+  );
+}
 
 export const WORKFLOW_STAGES = [
   { key: 'complaint', label: 'Complaint', states: [AGENT_STATES.RECEIVED] },
@@ -117,6 +125,194 @@ function inferFailedStageIndex(run) {
   if (run.tool_executions?.length > 0) return 2;
   if (run.plan?.length > 0) return 1;
   return 0;
+}
+
+/**
+ * 9-step visible execution timeline derived strictly from recorded backend evidence.
+ * Never marks a step completed before the corresponding backend state/artifact exists.
+ */
+export function getExecutionTimelineSteps(run) {
+  if (!run) return [];
+
+  const state = run.state;
+  const tools = Array.isArray(run.tool_executions) ? run.tool_executions : [];
+  const plan = Array.isArray(run.plan) ? run.plan : [];
+
+  const hasDuplicateTool = tools.some(
+    (t) =>
+      t.tool_name?.includes('open_work_orders') ||
+      t.tool_name?.includes('duplicate') ||
+      t.tool_name?.includes('existing')
+  );
+  const duplicateTool = tools.find(
+    (t) =>
+      t.tool_name?.includes('open_work_orders') ||
+      t.tool_name?.includes('duplicate') ||
+      t.tool_name?.includes('existing')
+  );
+
+  const hasDeptTool = tools.some(
+    (t) =>
+      t.tool_name?.includes('technician') ||
+      t.tool_name?.includes('department') ||
+      t.tool_name?.includes('building_zone')
+  );
+  const deptTool = tools.find(
+    (t) => t.tool_name?.includes('technician') || t.tool_name?.includes('department')
+  );
+
+  const steps = [
+    {
+      step: 1,
+      key: 'understanding',
+      title: 'Understanding complaint',
+      status: run.complaint ? 'completed' : state === AGENT_STATES.RECEIVED ? 'running' : 'pending',
+      detail: run.complaint
+        ? `${run.complaint.building} · ${run.complaint.room_or_zone} (${run.complaint.category_hint})`
+        : 'Waiting for intake record',
+    },
+    {
+      step: 2,
+      key: 'planning',
+      title: 'Creating execution plan',
+      status:
+        plan.length > 0 && state !== AGENT_STATES.PLANNING
+          ? 'completed'
+          : state === AGENT_STATES.PLANNING
+            ? 'running'
+            : state === AGENT_STATES.FAILED && plan.length === 0
+              ? 'failed'
+              : 'pending',
+      detail:
+        plan.length > 0
+          ? `${plan.length} triage steps generated`
+          : 'Waiting for Gemini execution plan',
+    },
+    {
+      step: 3,
+      key: 'search_existing',
+      title: 'Searching existing complaints',
+      status: hasDuplicateTool
+        ? duplicateTool?.status === 'failed'
+          ? 'failed'
+          : 'completed'
+        : state === AGENT_STATES.EXECUTING_TOOLS
+          ? 'running'
+          : 'pending',
+      detail: duplicateTool
+        ? `Open matches found: ${duplicateTool.output?.open_matches ?? 0}`
+        : 'Checking open work orders & duplicates',
+    },
+    {
+      step: 4,
+      key: 'check_department',
+      title: 'Checking responsible department',
+      status: hasDeptTool
+        ? deptTool?.status === 'failed'
+          ? 'failed'
+          : 'completed'
+        : state === AGENT_STATES.EXECUTING_TOOLS
+          ? 'running'
+          : 'pending',
+      detail: deptTool?.output?.primary_technician
+        ? `${getDepartmentLabel(run.complaint?.category_hint)} → ${deptTool.output.primary_technician}`
+        : `Department lookup (${getDepartmentLabel(run.complaint?.category_hint)})`,
+    },
+    {
+      step: 5,
+      key: 'prepare_work_order',
+      title: 'Preparing work order',
+      status: run.draft_work_order
+        ? 'completed'
+        : state === AGENT_STATES.DRAFT_READY
+          ? 'running'
+          : 'pending',
+      detail: run.draft_work_order
+        ? `${run.draft_work_order.priority} · ${run.draft_work_order.sla_target_minutes} min SLA`
+        : 'Synthesizing structured work order draft',
+    },
+    {
+      step: 6,
+      key: 'request_approval',
+      title: 'Requesting approval',
+      status:
+        state === AGENT_STATES.AWAITING_APPROVAL
+          ? 'paused'
+          : state === AGENT_STATES.REJECTED
+            ? 'rejected'
+            : run.approval?.decision === 'APPROVED'
+              ? 'completed'
+              : 'pending',
+      detail:
+        state === AGENT_STATES.AWAITING_APPROVAL
+          ? 'Paused for explicit human authorization'
+          : state === AGENT_STATES.REJECTED
+            ? `Rejected: ${run.approval?.operator_notes || 'No reason provided'}`
+            : run.approval?.decision === 'APPROVED'
+              ? `Approved by ${run.approval.decided_by}`
+              : 'Awaiting draft readiness',
+    },
+    {
+      step: 7,
+      key: 'execute_approved',
+      title: 'Executing approved actions',
+      status:
+        state === AGENT_STATES.EXECUTING
+          ? 'running'
+          : [AGENT_STATES.VERIFYING, AGENT_STATES.COMPLETED].includes(state)
+            ? 'completed'
+            : state === AGENT_STATES.FAILED && run.approval?.decision === 'APPROVED'
+              ? 'failed'
+              : 'pending',
+      detail:
+        run.approval?.decision === 'APPROVED'
+          ? run.approval.send_email_authorized
+            ? 'Persisting work order & dispatching Resend notification'
+            : 'Persisting work order (email skipped by operator)'
+          : 'Blocked until human approval',
+    },
+    {
+      step: 8,
+      key: 'verify_results',
+      title: 'Verifying results',
+      status:
+        state === AGENT_STATES.VERIFYING
+          ? 'running'
+          : run.verification?.status === 'passed'
+            ? 'completed'
+            : run.verification?.status === 'failed'
+              ? 'failed'
+              : 'pending',
+      detail:
+        run.verification?.checks?.length > 0
+          ? `${run.verification.checks.filter((c) => c.passed).length}/${run.verification.checks.length} checks passed`
+          : 'Awaiting execution verification',
+    },
+    {
+      step: 9,
+      key: 'deliver_report',
+      title: 'Delivering final report',
+      status:
+        state === AGENT_STATES.COMPLETED && run.final_result
+          ? 'completed'
+          : state === AGENT_STATES.FAILED && run.verification?.checks?.length > 0
+            ? 'failed'
+            : 'pending',
+      detail: run.final_result
+        ? `${run.final_result.work_order_number} · Email: ${run.final_result.email_status}`
+        : 'Pending verified completion',
+    },
+  ];
+
+  // If run failed during an active stage and that step wasn't marked failed yet, mark the first non-completed step failed.
+  if (state === AGENT_STATES.FAILED && !steps.some((s) => s.status === 'failed')) {
+    const idx = steps.findIndex((s) => s.status === 'running' || s.status === 'pending');
+    if (idx >= 0) {
+      steps[idx] = { ...steps[idx], status: 'failed', detail: run.error?.message || steps[idx].detail };
+    }
+  }
+
+  return steps;
 }
 
 export const STATE_BADGE_META = {
