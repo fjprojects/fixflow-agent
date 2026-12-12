@@ -2,10 +2,16 @@ import { AlertCircle, ShieldAlert, XCircle, RotateCcw, FlaskConical, RefreshCw }
 import { AGENT_STATES } from '../types/agent';
 import { OperatorTokenPrompt } from './OperatorTokenPrompt';
 
-function getErrorHeading(status) {
+function getErrorHeading(status, code, message = '') {
+  if (status === 400) return 'Validation Error (HTTP 400)';
   if (status === 401) return 'Authentication Required (HTTP 401)';
   if (status === 403) return 'Approval Authorization Denied (HTTP 403)';
-  if (status === 409) return 'Run State Conflict (HTTP 409)';
+  if (status === 409) {
+    if (code === 'DUPLICATE_WORK_ORDER' || /duplicate/i.test(message)) {
+      return 'Duplicate Work Order Blocked (HTTP 409)';
+    }
+    return 'Run State Conflict (HTTP 409)';
+  }
   if (status === 429) return 'Rate Limit Exceeded (HTTP 429)';
   if (status === 503) return 'Backend Service Unavailable / Degraded (HTTP 503)';
   if (status === 408) return 'Request Timeout (HTTP 408)';
@@ -24,6 +30,9 @@ export function RunStatusBanner({
   requiresApprovalToken = false,
 }) {
   const status = apiErrorInfo?.status;
+  const isDuplicateConflict =
+    status === 409 &&
+    (apiErrorInfo?.code === 'DUPLICATE_WORK_ORDER' || /duplicate/i.test(apiErrorInfo?.message || ''));
   const showAuthPrompt =
     (requiresApprovalToken || status === 401 || status === 403) && Boolean(onChangeApprovalToken);
 
@@ -49,9 +58,16 @@ export function RunStatusBanner({
           <div className="flex items-start gap-3">
             <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
             <div className="space-y-1">
-              <p className="font-semibold">{getErrorHeading(status)}</p>
+              <p className="font-semibold">
+                {getErrorHeading(status, apiErrorInfo?.code, apiErrorInfo?.message)}
+              </p>
               <p className="text-xs opacity-90">{apiError}</p>
-              {status === 409 && (
+              {isDuplicateConflict && (
+                <p className="text-[11px] opacity-85">
+                  A duplicate work order already exists for this location. Review the existing match below or provide an exceptional override justification.
+                </p>
+              )}
+              {status === 409 && !isDuplicateConflict && (
                 <p className="text-[11px] opacity-80">
                   The run snapshot has been refreshed from the server to reflect the latest authoritative state.
                 </p>

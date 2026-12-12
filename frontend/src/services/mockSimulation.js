@@ -104,14 +104,78 @@ export function createSimulationStore() {
       run.state = AGENT_STATES.DRAFT_READY;
       run.plan = run.plan.map((s) => ({ ...s, status: 'completed' }));
 
-      const matchingOpenWorkOrders = finalizedWorkOrders.filter(
-        (wo) =>
-          wo.building.toLowerCase() === complaint.building.toLowerCase() &&
-          wo.room_or_zone.toLowerCase() === complaint.room_or_zone.toLowerCase()
-      );
+      const matchingOpenWorkOrders = finalizedWorkOrders
+        .filter(
+          (wo) =>
+            wo.building.toLowerCase() === complaint.building.toLowerCase() &&
+            wo.room_or_zone.toLowerCase() === complaint.room_or_zone.toLowerCase()
+        )
+        .map((wo) => ({
+          work_order_id: wo.id,
+          work_order_number: wo.work_order_number,
+          complaint_id: runs.get(wo.run_id)?.run?.complaint?.id || wo.run_id,
+          title: wo.title,
+          priority: wo.priority,
+          created_at: wo.created_at,
+        }));
+
+      const matchingActiveRuns = Array.from(runs.values())
+        .filter(({ run: other }) => {
+          if (other.id === run.id) return false;
+          if ([AGENT_STATES.COMPLETED, AGENT_STATES.REJECTED, AGENT_STATES.FAILED].includes(other.state)) {
+            return false;
+          }
+          return (
+            other.complaint.building.toLowerCase() === complaint.building.toLowerCase() &&
+            other.complaint.room_or_zone.toLowerCase() === complaint.room_or_zone.toLowerCase()
+          );
+        })
+        .map(({ run: other }) => ({
+          run_id: other.id,
+          complaint_id: other.complaint.id,
+          state: other.state,
+          created_at: other.created_at,
+        }));
+
+      const priorComplaintMatches = Array.from(runs.values())
+        .filter(
+          ({ run: other }) =>
+            other.complaint.id !== complaint.id &&
+            other.complaint.building.toLowerCase() === complaint.building.toLowerCase() &&
+            other.complaint.room_or_zone.toLowerCase() === complaint.room_or_zone.toLowerCase()
+        )
+        .map(({ run: other }) => ({
+          complaint_id: other.complaint.id,
+          created_at: other.complaint.created_at,
+          description_preview: (other.complaint.description || '').slice(0, 160),
+        }));
+
+      const uniqueIncidentIds = new Set([
+        ...matchingOpenWorkOrders.map((w) => w.complaint_id),
+        ...matchingActiveRuns.map((a) => a.complaint_id),
+        ...priorComplaintMatches.map((m) => m.complaint_id),
+      ]);
+      const duplicateMatches = uniqueIncidentIds.size;
 
       run.tool_executions = [
         ...run.tool_executions,
+        {
+          id: 'sim-t-02a',
+          tool_name: 'search_existing_complaints',
+          arguments: {
+            building: complaint.building,
+            room_or_zone: complaint.room_or_zone,
+            exclude_complaint_id: complaint.id,
+          },
+          status: 'completed',
+          duration_ms: 48,
+          output: {
+            match_count: priorComplaintMatches.length,
+            open_matches: priorComplaintMatches.length,
+            matches: priorComplaintMatches,
+          },
+          executed_at: nowIso(),
+        },
         {
           id: 'sim-t-02',
           tool_name: 'check_open_work_orders',
@@ -119,8 +183,9 @@ export function createSimulationStore() {
           status: 'completed',
           duration_ms: 64,
           output: {
-            open_matches: matchingOpenWorkOrders.length,
-            matched_work_orders: matchingOpenWorkOrders.map((wo) => wo.work_order_number),
+            open_matches: matchingOpenWorkOrders.length + matchingActiveRuns.length,
+            work_orders: matchingOpenWorkOrders,
+            active_runs: matchingActiveRuns,
           },
           executed_at: nowIso(),
         },
@@ -147,7 +212,10 @@ export function createSimulationStore() {
         assigned_to_name: tech.name,
         assigned_to_email: tech.email,
         sla_target_minutes: sla,
-        safety_notes: 'Verify area safety and lock out adjacent hazards before repair.',
+        safety_notes: duplicateMatches
+          ? `Verify area safety before repair. ${duplicateMatches} existing complaint/work order match(es) found at this location - confirm before dispatch.`
+          : 'Verify area safety and lock out adjacent hazards before repair.',
+        duplicate_matches: duplicateMatches,
         action_items: [
           `Inspect ${complaint.room_or_zone} in ${complaint.building}`,
           'Perform containment and corrective maintenance',
@@ -457,6 +525,20 @@ export function createSimulationStore() {
           code: 'INVALID_STATE_TRANSITION',
           message: `Run cannot be approved while in state ${run.state}.`,
           details: { current_state: run.state, expected_state: AGENT_STATES.AWAITING_APPROVAL },
+        });
+      }
+
+      if (Number(run.draft_work_order?.duplicate_matches || 0) > 0 && !String(payload.operator_notes || '').trim()) {
+        throw new ApiError({
+          status: 400,
+          code: 'VALIDATION_ERROR',
+          message:
+            'Explicit operator justification is required for this approval. (operator_notes: This draft duplicates an existing complaint/work order; an explicit override reason in operator_notes is required to approve it.)',
+          details: {
+            operator_notes: [
+              'This draft duplicates an existing complaint/work order; an explicit override reason in operator_notes is required to approve it.',
+            ],
+          },
         });
       }
 

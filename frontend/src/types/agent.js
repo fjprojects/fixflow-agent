@@ -138,18 +138,15 @@ export function getExecutionTimelineSteps(run) {
   const tools = Array.isArray(run.tool_executions) ? run.tool_executions : [];
   const plan = Array.isArray(run.plan) ? run.plan : [];
 
-  const hasDuplicateTool = tools.some(
+  const dupContext = extractDuplicateContext(run);
+  const duplicateTools = tools.filter(
     (t) =>
       t.tool_name?.includes('open_work_orders') ||
       t.tool_name?.includes('duplicate') ||
       t.tool_name?.includes('existing')
   );
-  const duplicateTool = tools.find(
-    (t) =>
-      t.tool_name?.includes('open_work_orders') ||
-      t.tool_name?.includes('duplicate') ||
-      t.tool_name?.includes('existing')
-  );
+  const hasDuplicateTool = duplicateTools.length > 0;
+  const anyDuplicateToolFailed = duplicateTools.some((t) => t.status === 'failed');
 
   const hasDeptTool = tools.some(
     (t) =>
@@ -160,6 +157,13 @@ export function getExecutionTimelineSteps(run) {
   const deptTool = tools.find(
     (t) => t.tool_name?.includes('technician') || t.tool_name?.includes('department')
   );
+
+  const woNumbers = dupContext.workOrders.map((w) => w.work_order_number).filter(Boolean);
+  const dupTimelineDetail = hasDuplicateTool
+    ? dupContext.hasDuplicates
+      ? `Matches found: ${dupContext.duplicateCount}${woNumbers.length > 0 ? ` (${woNumbers.join(', ')})` : ''}`
+      : 'Open matches found: 0'
+    : 'Checking open work orders & duplicates';
 
   const steps = [
     {
@@ -193,15 +197,13 @@ export function getExecutionTimelineSteps(run) {
       key: 'search_existing',
       title: 'Searching existing complaints',
       status: hasDuplicateTool
-        ? duplicateTool?.status === 'failed'
+        ? anyDuplicateToolFailed
           ? 'failed'
           : 'completed'
         : state === AGENT_STATES.EXECUTING_TOOLS
           ? 'running'
           : 'pending',
-      detail: duplicateTool
-        ? `Open matches found: ${duplicateTool.output?.open_matches ?? 0}`
-        : 'Checking open work orders & duplicates',
+      detail: dupTimelineDetail,
     },
     {
       step: 4,
@@ -329,3 +331,69 @@ export const STATE_BADGE_META = {
   [AGENT_STATES.REJECTED]: { label: 'Rejected', tone: 'rose' },
   [AGENT_STATES.FAILED]: { label: 'Failed', tone: 'rose' },
 };
+
+/**
+ * Extracts verified duplicate match details from AgentRun draft & tool_executions
+ * strictly matching origin/backend-agent (search_existing_complaints & check_open_work_orders).
+ */
+export function extractDuplicateContext(run) {
+  if (!run) {
+    return {
+      hasDuplicates: false,
+      duplicateCount: 0,
+      location: '',
+      workOrders: [],
+      activeRuns: [],
+      priorComplaints: [],
+    };
+  }
+
+  const tools = Array.isArray(run.tool_executions) ? run.tool_executions : [];
+  const openOrdersTool = tools.find((t) => t.tool_name === 'check_open_work_orders');
+  const existingTool = tools.find((t) => t.tool_name === 'search_existing_complaints');
+
+  const workOrders = Array.isArray(openOrdersTool?.output?.work_orders)
+    ? openOrdersTool.output.work_orders
+    : [];
+  const activeRuns = Array.isArray(openOrdersTool?.output?.active_runs)
+    ? openOrdersTool.output.active_runs
+    : [];
+  const priorComplaints = Array.isArray(existingTool?.output?.matches)
+    ? existingTool.output.matches
+    : [];
+
+  const incidentIds = new Set();
+  for (const wo of workOrders) {
+    if (wo.complaint_id) incidentIds.add(wo.complaint_id);
+  }
+  for (const ar of activeRuns) {
+    if (ar.complaint_id) incidentIds.add(ar.complaint_id);
+  }
+  for (const mc of priorComplaints) {
+    if (mc.complaint_id) incidentIds.add(mc.complaint_id);
+  }
+
+  const draftDupCount = Number(run.draft_work_order?.duplicate_matches || 0);
+  const derivedCount =
+    incidentIds.size ||
+    Math.max(
+      workOrders.length + activeRuns.length,
+      priorComplaints.length,
+      Number(openOrdersTool?.output?.open_matches || 0),
+      Number(existingTool?.output?.open_matches || existingTool?.output?.match_count || 0)
+    );
+  const duplicateCount = Math.max(draftDupCount, derivedCount);
+
+  const building = run.draft_work_order?.building || run.complaint?.building || '';
+  const room = run.draft_work_order?.room_or_zone || run.complaint?.room_or_zone || '';
+  const location = building && room ? `${building} — ${room}` : building || room;
+
+  return {
+    hasDuplicates: duplicateCount > 0 || workOrders.length > 0 || activeRuns.length > 0 || priorComplaints.length > 0,
+    duplicateCount,
+    location,
+    workOrders,
+    activeRuns,
+    priorComplaints,
+  };
+}
