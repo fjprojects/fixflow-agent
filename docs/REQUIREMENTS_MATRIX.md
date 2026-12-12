@@ -1,10 +1,9 @@
-# FixFlow Agent — PS-04 Requirements Compliance Matrix
+# FixFlow Agent — PS-04 Requirements Compliance Matrix (Revision 2)
 
-**Reviewer:** Independent QA / judging review (qa-agent)
-**Review date:** 2026-12-11
-**Branch reviewed:** `qa-agent` at `c0ec8ba` (plus docs commits `402f40f`, `dba2798`)
-**Official source:** [Edvinci AI Hackathon 2026 — PS-04 Open Innovation](https://www.edvinci.com/hackathons/edvinci-ai-hackathon-2026/problems/4), retrieved 2026-12-11
-**Scope of evidence:** Every file tracked in this repository. At review time the repository contains `docs/` and `frontend/` only. No Django backend, no deployment configuration, no demo video and no live URL are present in this branch.
+**Audit date:** 2026-12-12
+**Branch:** `qa-agent` at merge `635142f` (backend `447ba29`, frontend `6847507`)
+**Official source:** [Edvinci AI Hackathon 2026 — PS-04 Open Innovation](https://www.edvinci.com/hackathons/edvinci-ai-hackathon-2026/problems/4), retrieved 2026-12-12
+**Companion documents:** `QA_REPORT.md`, `JUDGE_TEST_CASES.md`, `SECURITY_REVIEW.md`
 
 ---
 
@@ -12,170 +11,163 @@
 
 | Status | Meaning |
 | :--- | :--- |
-| **Implemented** | Code exists in this repository **and** at least one executed check (automated test, build, or direct API call) demonstrates the behaviour. |
-| **Partial** | Code or contract exists, but a required part is absent, simulated, or unverified. |
-| **Pending** | Designed in the contract/architecture, but no implementation evidence exists. |
-| **Missing** | Neither implementation nor artifact exists in this repository. |
-| **Unknown** | Cannot be inspected from this branch (for example, backend-only behaviour). Never treated as passing. |
+| **Implemented** | Present in code and exercised by a test or the live local HTTP probe. |
+| **Partial** | Present but incomplete, unverified live, or contradicted elsewhere. |
+| **Missing** | Not present. |
+| **Unknown** | Cannot be verified from this repository. |
+| **Blocked** | Cannot be assessed because a required environment (public URL, credentials) does not exist. |
 
-**Rules applied in this review**
+**Evidence standard:** "implemented" requires code **and** an executed check. Mock-only tests are labelled as such and never count as live proof. Documentation is treated as intent, not evidence.
 
-1. A design document is not implementation evidence. `ARCHITECTURE.md` and `API_CONTRACT.md` were treated as intentions, not proof.
-2. Simulation-only behaviour is evidence for the *frontend workflow*, never for a live AI/tool integration.
-3. Backend requirements are marked **Unknown**, not "implemented", because no backend source, tests, or captured HTTP responses exist on this branch.
-4. Judge requirements are quoted from the official PS-04 page. Internal contract requirements are labelled separately and are not presented as judge requirements.
+**Checks executed for this matrix**
 
-### Checks actually executed for this matrix
-
-| Check | Command | Result |
-| :--- | :--- | :--- |
-| Dependency install | `cd frontend && npm ci` | Passed, 235 packages |
-| Automated tests | `cd frontend && npm test` | **10/10 passed** (2 files, 14.62 s) |
-| Production build | `cd frontend && npm run build` | **Passed** (204.16 kB JS / 60.32 kB gzip, 17.80 kB CSS) |
-| Dependency audit | `cd frontend && npm audit --omit=dev` | 0 vulnerabilities |
-| Secret scan | `git grep` over tracked files | No credential values found; only `.env.example` placeholder text |
-| Live E2E / backend / email / database | — | **Not executed** (no backend and no live URL in this branch) |
-
-`npm test` output at review time:
-
-```text
-✓ src/__tests__/serviceAndState.test.js (6 tests)
-✓ src/__tests__/workflowUI.test.jsx (4 tests)
-Test Files  2 passed (2)
-Tests       10 passed (10)
-```
+| Check | Result |
+| :--- | :--- |
+| `python manage.py test fixflow.tests` | 54 tests, OK (2 live skipped) |
+| `npm test` | 14 tests passed |
+| `npm run build` | Passed, 274 kB JS / 73.7 kB gzip |
+| `python manage.py check --deploy` | 7 warnings |
+| Real HTTP end-to-end probe (SQLite, no credentials) | 14 observed outcomes |
+| Secret scan | No credential values |
+| `npm audit --omit=dev` | 0 vulnerabilities |
 
 ---
 
 ## 1. Official must-haves (7 features every entry needs)
 
-| ID | Official requirement (verbatim intent) | Expected application behaviour | Evidence needed to prove completion | Test method | Status | What the repository actually shows / gap |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **MH-1** | A plain-language request from the user starts the agent. | A user types or pastes a free-text request; the agent starts without requiring a structured form. Structured hints may be optional enrichments. | Live UI or API accepting a single free-text field, a created run ID, and a plan generated from that text. | Live E2E on deployed app; submit only free text, no other fields. | **Partial** | `ComplaintIntakeForm.jsx` requires reporter name, email, building, room/zone and ≥10-char description before submit. Category/urgency have defaults. The description is plain language, but the request cannot start from plain language alone. No free-text-only path exists. |
-| **MH-2** | A visible plan, then step-by-step progress showing which tool was used and why. | Plan rendered before/while execution; each step shows status, tool name and rationale; progress updates as the run advances. | Screenshot + live observation of plan steps and tool trace; API snapshot containing `plan[]` and `tool_executions[]`. | Live E2E; compare plan to executed tools; verify no unexecuted tool is displayed as run. | **Partial** | `AgentPlanPanel.jsx`, `ToolExecutionTrace.jsx`, `WorkflowStepper.jsx` implement the UI and were covered by `workflowUI.test.jsx` in simulation mode. The plan and tool trace are **hard-coded by `mockSimulation.js`**, not produced by Gemini. Tool rationale exists at plan-step level; there is no per-tool "why this call" field. Live backend behaviour is Unknown. |
-| **MH-3** | At least two real tools or APIs (web search, calendar, spreadsheet, database, code runner, maps, email drafts, etc.). | At least two non-simulated integrations perform real work and return real evidence (e.g., PostgreSQL write/read, Resend provider message ID, campus asset API). | Tool calls visible in the trace with real outputs; backend tests; provider IDs; database rows retrievable independently. | Live E2E plus independent data lookup; inspect network tab for real endpoints. | **Missing** | In this branch the only "tools" are `lookup_building_zone`, `check_open_work_orders` and `find_on_call_technician`, all JavaScript functions in `mockSimulation.js` returning canned values. There is no HTTP client to Gemini, Supabase, Resend, or a campus system anywhere in the repository. The Django backend is claimed to be in progress elsewhere but is absent here; this cannot be counted as implemented. **This is the single largest scoring risk.** |
-| **MH-4** | A confirmation step before any action that sends, pays, books, deletes or publishes. | The agent pauses before irreversible action, displays exactly what will happen, requires an explicit affirmative choice, and performs nothing if the user declines. | `AWAITING_APPROVAL` state in live API; no side effect before approval; approval record with actor/time; email only when explicitly authorized. | Live E2E: reach approval, confirm no work order/email exists, decline, verify zero side effects; then approve and verify exactly one. | **Partial** | Frontend gate is real: `ApprovalReviewCard.jsx` renders at `AWAITING_APPROVAL`, email authorization defaults to **unchecked**, and `workflowUI.test.jsx` verifies `send_email: false` leads to `skipped_by_user`. However, enforcement is client-side only. The API contract defines the server check, but no server code or test exists here, so a judge calling the API directly cannot be shown to be blocked. |
-| **MH-5** | Safe failure: when a tool fails or the model isn't sure, the agent says so and retries, asks, or stops cleanly. | Tool/model errors surface with a human-readable reason; partial trace preserved; retry or clarification offered; no completion claim; no duplicate side effects on retry. | Injected-failure test transcript; `FAILED` state with error; retry idempotency evidence; UI banner. | Live E2E: disable database, force invalid model output, force Resend error; observe state and side effects. | **Partial** | UI supports `FAILED` (`RunStatusBanner.jsx`) and a manual Retry button (`POST /retry/` in contract; `retryRun` in service). But the simulation exposes **no way to fail** — `mockSimulation.advanceRun` never throws, and `retryRun` simply resets state to `RECEIVED`. No retry/backoff, no model-uncertainty path, and no test of failure recovery. The judge-requested "make one step fail" scenario has no rehearsed path. |
-| **MH-6** | A finished result the user can use straight away. | A real, persisted, assigned work order with a number, assignee, SLA and verification evidence; optionally a real sent email. | Persisted record fetchable after the run; work-order number; verification checks with real evidence; email provider ID if sent. | Live E2E; re-fetch work order independently; open email in test inbox. | **Partial** | `FinalResultCard.jsx` renders a work-order number and email status. In simulation these are `SIM-WO-2026-0042` and `[SIMULATED]` text; nothing is persisted beyond in-memory `Map`, which is lost on reload. The UI is honest via `is_simulated` badges, but the result is not usable by a real facilities team. Live result: Unknown. |
-| **MH-7** | README must state the user, the task, and the time it takes by hand vs the agent. | Named real user/role, described recurring task, measured manual duration, measured agent duration, plus what it does / how to run / how AI is used (submission requirement). | README sections with concrete names and timings; setup commands; AI usage description. | Read README; time the task manually and with the agent. | **Missing** | `README.md` is eight lines: objective, planned technology, "Initial development." It contains no named user, no task narrative, no time comparison, no setup instructions, no AI usage explanation. PS-04 explicitly lists this as a must-have and as part of the submission checklist. |
+| ID | Official requirement | Expected | Status | Evidence / gap |
+| :--- | :--- | :--- | :--- | :--- |
+| **MH-1** | "A plain-language request from the user starts the agent" | One free-text complaint is enough to start the run; missing details are asked for or inferred | **Partial** | The frontend requires reporter name, email, building, room and a ≥10-character description; the API requires the same. It is a form, not a plain-language intake, though bilingual (English/Malayalam) and the description drives classification. Missing fields return `400`, not a clarification dialogue. |
+| **MH-2** | "A visible plan, then step-by-step progress showing which tool was used and why" | Plan with rationale; per-tool arguments, output, duration, status | **Implemented** | `run.plan` steps with rationale; five `ToolExecution` rows with arguments/output/`duration_ms`; `ExecutionTimeline`/`AgentActivityView` render them. Live probe confirmed all five `completed`. |
+| **MH-3** | "At least two real tools or APIs" | ≥2 genuine tool calls, not canned | **Implemented** | Five DB-backed tools (zone lookup, complaint search, duplicate check, technician roster, SLA) plus real Gemini and Resend HTTP clients. Live probe shows real queries against persisted data. Live provider calls unverified. |
+| **MH-4** | "A confirmation step before any action that sends, pays, books, deletes or publishes" | Explicit human approval before persistence/email; default-deny | **Implemented** | UI checkbox off by default and a required confirmation; server refuses approval outside `AWAITING_APPROVAL`; email only when `send_email:true`; live probe showed no work order before approval. Approval authorization is weak (SEC-01/20) but the gate exists. |
+| **MH-5** | "Safe failure: when a tool fails or the model isn't sure, the agent says so and retries, asks, or stops cleanly" | Explicit failure state, no false success, recovery path | **Implemented** | Gemini invalid output/timeout → deterministic fallback; tool exception → `FAILED` with trace + retry; email failure → `FAILED` + preserved work order + notification retry (live-proven). DB outage is untested (SEC-10). |
+| **MH-6** | "A finished result the user can use straight away" | Persisted work order with number, assignee, SLA, safety notes, email status | **Implemented** | Live probe: `WO-2026-0001` persisted, `COMPLETED`, verification checks passed, `GET /work-orders/` lists it, UI shows final card. |
+| **MH-7** | "In your README: the user, the task, and the time it takes by hand compared with your agent" | Root README names a real user, the task, and measured manual vs agent time | **Missing** | Root `README.md` is 8 lines: objective, "Planned technology", "Status: Initial development". No user, task, timing, setup or AI usage. This is mandatory and alone blocks compliance. |
 
-**Must-have tally: 0 Implemented, 5 Partial, 2 Missing, 0 Unknown.** Not judge-ready.
+**Must-have tally: 5 Implemented, 1 Partial, 1 Missing.** Feature-wise this is a large improvement over Revision 1 (0 implemented). Submission-wise MH-7 still fails.
 
 ---
 
 ## 2. Official guardrails
 
-| ID | Official guardrail | Expected behaviour | Evidence needed | Test method | Status | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **G-1** | Never send, pay, delete or publish without the user's explicit yes. | Server rejects irreversible execution unless an authenticated, explicit approval is recorded; declining creates nothing. | 401/403/409 on unapproved calls; side-effect counters; approval audit record. | Direct API calls bypassing the UI; reject path; replay. | **Partial** | UI default-deny is correct and tested. Server-side enforcement, authentication and audit identity are not present in this branch. See SEC-01, SEC-03. |
-| **G-2** | Keep API keys on the server, never in the browser. | No Gemini/Supabase/Resend key in source, client bundle or `VITE_*`; backend reads env vars only. | Secret scan of repo and built bundle; env examples contain placeholders only. | Static scan + bundle inspection. | **Partial** | Tracked frontend has no secret values; `.env.example` contains only `VITE_API_BASE_URL` and `VITE_USE_MOCK_API`; built bundle contains only the default localhost URL. No backend exists here, so server-side handling cannot be verified. |
-| **G-3** | Use test accounts and sample data, not anyone's real inbox, money or private files. | Demo uses fictional reporters, campus sample data and a controlled test recipient/domain; no real staff PII; email provider in test mode. | Documented test data; Resend test domain; seeded fictional records. | Inspect data + send test. | **Partial** | Simulation uses fictional names/emails (`campus.edu`) and clearly labels every run `SIMULATED`. Live mode has no seeded data, no recipient allowlist and no documented test-account policy. |
+| ID | Official guardrail | Expected | Status | Evidence / gap |
+| :--- | :--- | :--- | :--- | :--- |
+| **G-1** | "The agent never sends, pays, deletes or publishes without the user's explicit yes" | Server-enforced approval with recorded identity | **Partial** | Server state machine + approval token guard + explicit boolean. But the token is a shared secret, `approved_by` is free text, and default local config is open; anonymous approval succeeded in the live probe. SEC-01/SEC-12/SEC-20. |
+| **G-2** | "Keep API keys on the server, never in the browser" | No keys in source, bundle or `VITE_*` | **Implemented** | Backend reads env only; frontend env exposes only base URL and mock flag; secret scan found no values; built bundle contains only the localhost URL. |
+| **G-3** | "Use test accounts and sample data, not anyone's real inbox, money or private files" | Fictional data, controlled inbox, no real PII | **Partial** | Fictional roster (`@campus.edu`) and tests use fake addresses; but there is no recipient allowlist, and the approval UI invites typing any address. Live demo must use the team's own inbox. SEC-06. |
 
 ---
 
 ## 3. How judges will test the live app
 
-| ID | Judge action (official) | Expected FixFlow behaviour | Pass condition | Status | Gap |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **J-1** | Run the main task from the README end to end on the live app. | A public URL opens; the documented example produces a completed work order. | A judge can complete the flow without developer help, in one session. | **Missing** | No live URL and no deployment config in the repository; README documents no task or run steps. Cannot be executed. |
-| **J-2** | Give a variation of the task not demoed. | A different building/category/urgency (and ideally a non-English or ambiguous request) is triaged sensibly. | Correct category/priority/assignee, no crash, no fabricated data. | **Partial** | Simulation varies by `category_hint`/`urgency_hint` only; duplicate detection is hard-coded to 0; no language or ambiguity handling. Unknown for the live model. |
-| **J-3** | Make one step fail and watch recovery. | The agent states the failure, preserves the trace, retries/asks/stops cleanly and never claims success. | Visible honest failure + no duplicate side effects + recoverable retry. | **Pending** | No failure-injection mechanism, no forced-error demo, no test evidence. The simulation cannot fail. |
-| **J-4** | Check that an irreversible action asks for confirmation first. | Approval gate appears before work-order creation/email; nothing happens on decline. | Decline produces zero work orders and zero emails; approval required for both. | **Partial** | Automated simulation test proves the UI gate and default-unchecked email. Direct API enforcement and real email side effects are unverified. |
+| ID | Judge action (official) | FixFlow expectation | Status | Gap |
+| :--- | :--- | :--- | :--- | :--- |
+| **J-1** | "Run the main task from your README end to end on the live app" | Public URL, working flow | **Blocked** | No deployment config, no URL, no README task description. |
+| **J-2** | "Give it a variation of the task you didn't demo" | Handles new wording/locations; does not duplicate blindly | **Partial** | Backend classifies arbitrary English/Malayalam text and runs real tools, but a duplicate room produced a second work order and an inflated `duplicate_matches` count (SEC-23). |
+| **J-3** | "Make one step fail ... and watch how the agent recovers" | Honest failure + recovery | **Partial** | Email failure and retry are live-proven; invalid Gemini output is mock-proven; DB outage is untested. |
+| **J-4** | "Check that an irreversible action asks for confirmation first" | Visible gate, default deny | **Implemented** | Approval gate present and default-deny; live probe showed no pre-approval side effects. |
 
 ---
 
 ## 4. Submission checklist
 
-| ID | Official item | Required evidence | Status | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| **S-1** | Public GitHub repository with README covering what it does, how to run it, and how it uses AI. | Public repo URL; complete README. | **Partial** | Remote is `github.com/fjprojects/fixflow-agent.git`; visibility could not be confirmed from the repo. README content is insufficient (see MH-7 and §7). |
-| **S-2** | Live link anyone can open. | Working public URL. | **Missing** | No Vercel/Netlify/Render config, no Dockerfile, no URL in README. |
-| **S-3** | Demo video of up to 3 minutes. | Video link (YouTube/Drive/Loom). | **Unknown** | No video or link in the repository; may exist outside it. |
-| **S-4** | Submit under Open innovation track with short problem/user/AI description. | Submission form completed. | **Unknown** | Not verifiable from the repository. |
+| ID | Official item (verbatim) | Status | Evidence / gap |
+| :--- | :--- | :--- | :--- |
+| **S-1** | "A public GitHub repo with a README: what it does, how to run it, and how it uses AI" | **Partial** | Repository is public (best-effort); remote `github.com/fjprojects/fixflow-agent.git`. Root README fails "what it does", "how to run it" and "how it uses AI". |
+| **S-2** | "A live link anyone can open (Vercel, Netlify, Render, Hugging Face Spaces or similar)" | **Missing** | No URL; no `vercel.json`/`netlify.toml`/`Dockerfile`/`Procfile`/`render.yaml` on any branch. |
+| **S-3** | "A demo video of up to 3 minutes (YouTube, Google Drive or Loom)" | **Missing** | No video or link in the repository. |
+| **S-4** | "Choose the 'Open innovation' track ... short description: the problem, who it's for and how AI helps" | **Unknown** | Submission-form action, not verifiable from the repo. |
 
 ---
 
-## 5. Bonus points (optional, but relevant to first place)
+## 5. Bonus points
 
 | ID | Official bonus | Status | Evidence / gap |
 | :--- | :--- | :--- | :--- |
-| **B-1** | Memory between sessions (preferences, past results). | **Missing** | Simulation store is in-memory and reset on reload. No persistence, no user preferences, no cross-session history. |
-| **B-2** | The agent checks its own output before handing it over. | **Partial** | A verification panel and `verification.checks[]` contract exist, and the simulation produces three checks. But checks are hard-coded `passed: true`; they re-assert the same code path that produced the result rather than independently re-reading the database or provider. "Agent checks its own output" is demonstrated only cosmetically. |
-| **B-3** | Works in more than one language. | **Missing** | UI strings and prompts are English-only. No language detection, translation or localized output. A Malayalam complaint is accepted as UTF-8 text but its handling is untested; see TC-05. |
-| **B-4** | Small evaluation: 5–10 test tasks with success count. | **Missing** | No evaluation dataset, harness, or reported accuracy. |
+| **B-1** | Memory between sessions (preferences, past results) | **Partial** | Complaints and runs persist in the database and history views read them; there is no user preference or cross-session agent memory. |
+| **B-2** | The agent checks its own output before handing it over | **Implemented** | `_finalize_verification` re-reads the work order and requires provider evidence; live probe showed failed checks on failure. This is now genuine, not cosmetic. |
+| **B-3** | Works in more than one language | **Implemented** | Malayalam keyword classifier + bilingual intake with a UI test; Gemini translation path untested live. |
+| **B-4** | Small evaluation: 5–10 test tasks with success count | **Missing** | No evaluation dataset or accuracy report. |
 
 ---
 
 ## 6. Internal contract requirements (not judge requirements)
 
-These come from `docs/ARCHITECTURE.md` / `docs/API_CONTRACT.md`. They are tracked because a judge will notice inconsistencies between the demo and the documentation.
-
-| ID | Internal requirement | Status | Evidence / contradiction |
+| ID | Requirement | Status | Evidence / gap |
 | :--- | :--- | :--- | :--- |
-| **I-1** | 10-state machine with pause at `AWAITING_APPROVAL`; polling only in active states. | **Implemented** | `frontend/src/types/agent.js`; `serviceAndState.test.js` passes for pause/completed/failed stage mapping. Polling set excludes pause/terminal states. |
-| **I-2** | No email/work order before explicit approval; `send_email` explicit boolean, default false. | **Implemented (UI)** | `ApprovalReviewCard.jsx` defaults `sendEmail` false; `fixflowService.approveRun` throws without a boolean; tests pass. Live server enforcement Unknown. |
-| **I-3** | Idempotent approval: repeated requests with the same key return the original result. | **Contradiction / Partial** | Contract requires the key; the live service sends one (`serviceAndState.test.js` asserts the header). But the key is generated as a **default parameter per call** in `fixflowService.js`, and `useAgentRun.approveRun` calls the service without persisting or reusing a key. A retry after a timeout or a genuine double-submit therefore sends a different key; idempotency is defeated. See SEC-03. |
-| **I-4** | `email_dispatch.status = sent` only with a real provider message ID; `skipped_by_user` when declined. | **Partial** | Simulation writes `sent` with `sim_re_*` ID when authorized and labels the run `SIMULATED`. The enum value is identical to live success, so screenshots/exports can mislead. No Resend integration exists to verify live behaviour. |
-| **I-5** | Verification must record concrete evidence (work-order ID, provider ID, DB persistence). | **Partial** | Simulation's `work_order_persisted` check says "passed: true" while its own detail says "no PostgreSQL write". This is a self-contradicting success claim; see SEC-07. |
-| **I-6** | `tool_executions` must contain only tools actually invoked. | **Partial** | The UI does not invent rows. The simulation *does* synthesize tool calls (labelled simulated), which is acceptable only while the simulation banner is visible. Live behaviour Unknown. |
-| **I-7** | Standard error envelope `{error:{code,message,details}}` normalised to `ApiError`. | **Implemented (client)** | `apiClient.js` parses the envelope; network failures become `NETWORK_UNREACHABLE`. No backend to produce the envelope. |
-| **I-8** | Health check reports dependency readiness. | **Partial** | Contract returns `dependencies.database/gemini/resend`; `AppShell` only reads top-level `status === 'ok'`. A degraded dependency would still display "DRF Backend Connected". |
-| **I-9** | Retry a `FAILED` run without losing complaint details. | **Pending** | Contract defines `POST /retry/`; UI button exists; simulation resets state. The run is only `FAILED` if the backend sets it, and no failure path is implemented or tested. Retry safety (idempotency, partial side effects) is undefined. |
-| **I-10** | Rejected runs produce zero side effects and zero emails. | **Implemented (simulation)** | `rejectRun` sets `REJECTED`, empty work order, `email_preview.status = not_sent`; UI test asserts no "Work Order Finalized". Live DB/email side effects unverified. |
+| **C-01** | Standard error envelope for 400/403/404/409/503 | **Implemented** | `exceptions.exception_handler`; live probe returned `400 VALIDATION_ERROR`, `409 INVALID_STATE_TRANSITION`. |
+| **C-02** | Contract states and transitions | **Implemented** | `AgentState` matches the contract; illegal transitions return 409. |
+| **C-03** | Approval response returns the full `AgentRun` | **Implemented** | `ApproveSerializer`/`AgentRunSerializer` full payload; fixed since Revision 1. |
+| **C-04** | Idempotency-Key support | **Implemented (server)** | Replay + unique constraint; client reuse still weak (SEC-03). |
+| **C-05** | Explicit `send_email` boolean | **Implemented** | `BooleanField(required=True)`; live probe `400` when omitted. |
+| **C-06** | Health endpoint with dependency status | **Implemented** | Returns `database`, `gemini`, `resend`. |
+| **C-07** | Work-order list | **Implemented** | Paginated `results`; matches frontend. |
+| **C-08** | Frontend polling stops at terminal states | **Implemented** | `ACTIVE_POLLING_STATES` excludes terminal states. |
 
 ---
 
-## 7. Architecture / contract contradictions and gaps
+## 7. Contradictions and gaps (updated)
 
-| ID | Severity | Finding | Why it matters at judging | Recommended resolution |
-| :--- | :--- | :--- | :--- | :--- |
-| **C-01** | Critical | **No backend implementation in this branch**, although architecture and API contract describe one. | MH-3 and "it works" (30%) cannot be demonstrated; every backend claim is Unknown. | Merge/verify the Django backend on the demo branch; run the contract tests; capture real responses. |
-| **C-02** | Critical | **No deployment artifact or live URL.** | "Live link anyone can open" is a submission requirement and the first judging action. | Deploy frontend + backend; put the URL and a smoke-test account in README. |
-| **C-03** | High | **README omits MH-7 and setup.** | A required must-have is missing; judges cannot run the documented task. | Rewrite README with named user, manual vs agent timing, setup, AI usage, demo script. |
-| **C-04** | High | **Plain-language intake is actually a six-field form.** | MH-1 is weakened; a judge pasting a complaint is blocked by required fields. | Add a single free-text intake that derives building/room/category, or clearly support "description only" with clarification prompts. |
-| **C-05** | High | **"Duplicate check" is fake in simulation** (`open_matches: 0` hard-coded). | Judge variation test (TC-02) will create a second work order; this is exactly the "repeats itself" failure PS-04 warns about. | Implement real duplicate lookup against open work orders; show match IDs and require an override reason to proceed. |
-| **C-06** | High | **Idempotency key generated per request, not per approval intent.** | Repeated submission (TC-11) can duplicate work orders/emails, violating the stated invariant. | Generate and store one key when the approval card opens; reuse across retries; persist mapping server-side with a unique constraint. |
-| **C-07** | High | **No authentication or authorization in the API contract.** | Unauthorized approvals and complaint PII access are critical; judges may probe the API. | Add session/SSO auth, role checks, server-derived approver identity, and object-level permissions. |
-| **C-08** | High | **Email recipient is freely editable with no allowlist.** | A prompt injection or careless edit can send campus data to an external address; email abuse. | Allowlist campus domains, cap recipients, rate-limit, and never let model output select recipients. |
-| **C-09** | Medium | **Verification checks are hard-coded green, including a persistence check with "no PostgreSQL write".** | Undermines the strongest differentiator (self-verification) and risks a false-success accusation. | Make checks real read-backs; use `not_applicable` for skipped email; never report `passed` without evidence. |
-| **C-10** | Medium | **Email-provider failure semantics undefined.** | On Resend failure it is unclear whether the work order exists, whether the run is `FAILED` or `COMPLETED`, and whether re-approval duplicates it. | Define: persist work order first, record `email_status=failed`, expose a retry-email action gated by approval, never auto-resend. |
-| **C-11** | Medium | **Health dependency data ignored by UI.** | A judge may see "Connected" while Gemini/Resend/DB is down, then watch a failed run. | Render per-dependency status and a degraded banner. |
-| **C-12** | Medium | **No failure injection or rehearsed recovery path.** | J-3 (make a step fail) is a stated judging action; the simulation cannot fail. | Add a documented demo switch or scenario (e.g., Resend unavailable, invalid model output) and rehearse it. |
-| **C-13** | Low | **Contract response examples are incomplete/ambiguous** (approve shows a partial object; reject shows approval fields at top level). | Backend and frontend may disagree on the response shape during integration. | Freeze the response schema; add contract tests returning the full `AgentRun`. |
-| **C-14** | Low | **Client email validation is disabled** (`noValidate` on the form, `type=email` only). | Invalid addresses reach the backend; Resend rejects them and failure handling is untested. | Validate format client-side for UX and server-side for integrity; show field-level errors. |
-| **C-15** | Low | **`DRAFT_READY` is an externally visible state with no UI action.** | Judges may see a brief "Draft Ready" state with no explanation. | Keep it internal or render an explicit "preparing approval" message. |
+| ID | Severity | Issue | Status vs Rev 1 |
+| :--- | :--- | :--- | :--- |
+| **X-01** | Critical | No live deployment or URL; "It works" (30 pts) cannot be earned. | Unchanged |
+| **X-02** | Critical | Unauthenticated API: complaint list/run detail expose reporter PII. | Unchanged |
+| **X-03** | High | Frontend cannot send `X-Approval-Token`; secure production config breaks the UI. | New |
+| **X-04** | High | Insecure defaults (`DEBUG=true`, insecure `SECRET_KEY`, `ALLOWED_HOSTS=*`, open approvals). | New |
+| **X-05** | High | Root README fails mandatory MH-7 and the submission README. | Unchanged |
+| **X-06** | High | Arbitrary email recipient override; no allowlist or rate limit. | Unchanged |
+| **X-07** | Medium | Duplicate detection double-counts and does not block a duplicate work order. | Improved from "fake" to "real but advisory" |
+| **X-08** | Medium | UI renders a green success card on `EMAIL_DISPATCH_FAILED`. | New |
+| **X-09** | Medium | No database-outage test or end-to-end handling. | Unchanged |
+| **X-10** | Medium | Synchronous Gemini call can exceed the 15 s client timeout. | New |
+| **X-11** | Medium | `retry-notification` exists server-side but is not used by the client. | New |
+| **X-12** | Low | Client idempotency key per call → 409 instead of replay after a timeout. | Improved |
+| **X-13** | Low | `extracted` (plan source / tool selection) not exposed by the serializer. | New |
+| **X-14** | Low | Concurrency guarantee only tested on SQLite where row locks are no-ops. | New |
+| **X-15** | Low | `backend/.env.example` starts with a stray `[TEMPLATE]` line. | New |
+| **X-16** | Low | No CI, no deployment config, unpinned Python dependencies. | Unchanged |
+| **X-17** | Info | No smoke-test artefacts exist; automated tests are the only evidence. | Unchanged |
 
 ---
 
 ## 8. Compliance scorecard against the official rubric
 
-Weights are the official ones. Scores are the QA reviewer's estimate from repository evidence, **not a judge score**; they assume the demo runs from this branch as-is.
+Weights are official. Scores are the QA reviewer's estimate from evidence, not a judge score.
 
-| Criterion | Weight | Current estimate | Basis |
+| Criterion | Weight | Score | Rationale |
 | :--- | :--- | :--- | :--- |
-| **It works** | 30 | **0–6 / 30** | No live link, no backend in branch; only a local simulation. |
-| **Use of AI** | 25 | **0–6 / 25** | No Gemini client, prompt, retrieval or real tool calling in this branch; plan/tools are canned JS. |
-| **Engineering** | 20 | **11–15 / 20** | Clean, readable React modular structure; 10 passing tests; production build; 4 meaningful commits. Deductions: no backend, weak README, no deployment config, no contract tests. |
-| **Usefulness** | 15 | **10–13 / 15** | Clear, real campus operations problem with a credible operator persona and strong safety framing. Deduction: no named real user, no measured time saving. |
-| **Demo** | 10 | **0 / 10** | No demo video in the repository. |
-| **Total** | **100** | **≈ 32 / 100** | Not competitive for first place until C-01, C-02, C-03 and C-05/C-06 are resolved. |
+| **It works** | 30 | **11** | Real end-to-end HTTP flow proven locally and clean build, but no public link; criterion explicitly requires the live app. |
+| **Use of AI** | 25 | **16** | Real planning, validated tool selection, canonical args, deterministic fallback, Malayalam rules; no live model run, no prompt/eval evidence. |
+| **Engineering** | 20 | **14** | Real backend, migrations, 54 tests, structured errors, health, CORS, token guard; missing deploy config, CI, production defaults, root README setup. |
+| **Usefulness** | 15 | **7** | Credible problem; no named user, no measured time saving, no retention evidence. |
+| **Demo** | 10 | **0** | No video. |
+| **Total** | **100** | **≈48** | Revision 1: ≈32. |
 
-**First-place blockers (must fix before submission):** real backend with Gemini + two real tools; public live URL; complete README with the required user/task/time comparison; a rehearsed failure-recovery path; real duplicate detection; corrected idempotency; authentication for approvals. Frontend polish is already competitive; the missing live system is the decisive gap.
+**Ceiling without code changes (deploy + README + video + live proofs):** ≈62–66.
+**With live Gemini/Resend/Postgres evidence and the UI contradiction fixed:** ≈70+.
 
 ---
 
 ## 9. Traceability
 
-| Official item | Test cases | Security findings | QA gate |
-| :--- | :--- | :--- | :--- |
-| MH-1 | TC-01, TC-04, TC-05 | SEC-04 | QG-1, QG-9 |
-| MH-2 | TC-01, TC-06, TC-12 | SEC-07 | QG-1, QG-2 |
-| MH-3 | TC-01, TC-07, TC-08 | SEC-05, SEC-17 | QG-2 |
-| MH-4 | TC-09, TC-10, TC-11, TC-14 | SEC-01, SEC-03 | QG-3, QG-4 |
-| MH-5 | TC-06, TC-07, TC-08, TC-12 | SEC-10, SEC-11 | QG-5 |
-| MH-6 | TC-01, TC-10, TC-12 | SEC-07 | QG-1, QG-2 |
-| MH-7 | — (artifact review) | — | QG-6 |
-| Guardrail G-1 / J-4 | TC-09, TC-10, TC-14 | SEC-01, SEC-03, SEC-06 | QG-3, QG-4 |
-| Guardrail G-2 | — (static scan) | SEC-19 | QG-7 |
-| Guardrail G-3 | TC-15, TC-16 | SEC-02, SEC-06 | QG-3, QG-10 |
-| J-3 (safe failure) | TC-06, TC-07, TC-08, TC-12 | SEC-10, SEC-11 | QG-5 |
+| Official item | Implementation | Tests | Live evidence | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| MH-1 | `ComplaintSerializer`, intake UI | API validation tests, UI test | Probe step 1 | Partial |
+| MH-2 | `orchestrator._set_plan`, `ToolExecution`, timeline UI | `test_create_complaint_reaches_awaiting_approval_with_real_trace` | Probe step 2 | Implemented |
+| MH-3 | `tools.py`, `clients.py` | 15 client tests + tool tests | Probe step 2 | Implemented |
+| MH-4 | `views.approve`, approval UI | tests 10–11, 19–24 | Probe steps 1, 4 | Implemented |
+| MH-5 | `_fail_run`, `_finalize_verification`, fallback | tests 12–18, 28–35 | Probe steps 7–8 | Implemented |
+| MH-6 | `WorkOrder`, `final_result` | tests 10–13 | Probe steps 4–5 | Implemented |
+| MH-7 | — | — | — | **Missing** |
+| G-1 | `_check_approval_token`, state machine | tests 19–24 | Probe | Partial |
+| G-2 | `settings.py` env reads | secret scan | health deps | Implemented |
+| G-3 | roster/test data | `complaint_payload` fixtures | probe | Partial |
+| S-2 | — | — | — | **Missing** |
+| S-3 | — | — | — | **Missing** |
+
+---
+
+## 10. Bottom line
+
+The code now satisfies six of seven must-haves at least partially (five fully) and does so with real tools, real persistence, an honest failure path and a real approval gate. The submission is still non-compliant because **MH-7 is mandatory and missing**, there is **no live URL**, and there is **no demo video**. Until those exist, judges cannot exercise any of the good engineering above. The estimated score is **≈48/100**, up from ≈32/100, with a realistic ceiling of 62–66 once the deployment and README work is done.

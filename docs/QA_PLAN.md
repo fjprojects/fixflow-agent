@@ -1,5 +1,7 @@
 # FixFlow Agent — QA Plan
 
+> **Revision 2 note (2026-12-12).** This plan was written when only the frontend existed on `qa-agent`. Backend `447ba29` and frontend `6847507` are now merged. Sections 3 (evidence), 7 (coverage), 9 (score) and 12 (sign-off) describe the historical baseline and must not be cited as the current state. The current evidence, score (≈48/100) and verdict live in **`QA_REPORT.md`**; findings live in `SECURITY_REVIEW.md` and `JUDGE_TEST_CASES.md`.
+
 **Programme:** Edvinci AI Hackathon 2026, PS-04 Open Innovation
 **Prepared by:** Independent QA / judging review (qa-agent)
 **Date:** 2026-12-11
@@ -234,7 +236,7 @@ Use this to self-score before submission. Each criterion is scored 0–5, then w
 | **Usefulness (15%)** | Toy problem | Plausible but vague | Real problem, generic user | Real named user, clear recurring task | Measured time saved, evidence of return use | **3** (strong problem, no named user/measurement) |
 | **Demo (10%)** | None | Slides or over 3 min | Shows UI, no failure/safety | Clear 3-min story with approval | Polished, live, includes rejection + failure recovery + evidence | **0** (no video in repo) |
 
-Weighted estimate from this rubric: **≈ 32/100** (It works 6 + AI 5 + Engineering 12 + Usefulness 9 + Demo 0). The matrix estimate uses the same evidence; treat 32 as the planning baseline. Target for a competitive submission: **≥ 80/100**, with no criterion below 3.
+Weighted estimate from this rubric (historical, frontend-only baseline): **≈ 32/100**. **Superseded:** the current estimate after merging the backend and latest frontend is **≈48/100** — see `QA_REPORT.md` §10. Target for a competitive submission remains **≥ 80/100**, with no criterion below 3.
 
 ### Minimum submission bar
 
