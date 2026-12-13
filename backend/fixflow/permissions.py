@@ -29,3 +29,12 @@ def scope_complaints_for_user(queryset, user):
     if user and user.is_authenticated and not is_operator(user):
         return queryset.filter(reporter_email__iexact=user.email)
     return queryset
+
+
+class IsOperatorIfRequired(BasePermission):
+    """Restrict approval and dispatch actions to staff operators in production."""
+
+    def has_permission(self, request, view):
+        if not getattr(settings, "REQUIRE_AUTH", False):
+            return True
+        return is_operator(getattr(request, "user", None))
