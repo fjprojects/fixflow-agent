@@ -104,7 +104,7 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
         body: { email: email.trim(), code: verificationCode.trim() },
         timeoutMs: 10000,
       });
-      completeSignIn(response);
+      await completeSignIn(response);
     } catch (err) {
       setError(err?.message || 'Email verification failed. Check the code and try again.');
     } finally {
