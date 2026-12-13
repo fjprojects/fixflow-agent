@@ -70,6 +70,8 @@ REQUIRE_AUTH = env_bool(
 # (exempting the test runner, whose client speaks plain HTTP).
 _HARDEN = (not DEBUG) and not RUNNING_TESTS
 SECURE_SSL_REDIRECT = env_bool("DJANGO_SSL_REDIRECT", _HARDEN)
+# Vercel terminates TLS at the edge and forwards the original scheme.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if _HARDEN else None
 SESSION_COOKIE_SECURE = env_bool("DJANGO_COOKIE_SECURE", _HARDEN)
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
 SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -182,6 +184,7 @@ REST_FRAMEWORK = {
         # SEC-22 intake (Gemini spend) and SEC-06 approval (email spend).
         "intake": os.environ.get("FIXFLOW_INTAKE_RATE", "100/hour"),
         "approval": os.environ.get("FIXFLOW_APPROVAL_RATE", "100/hour"),
+        "auth": os.environ.get("FIXFLOW_AUTH_RATE", "5/minute"),
     },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
     "PAGE_SIZE": 25,
