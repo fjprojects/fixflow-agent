@@ -2,6 +2,17 @@ const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1';
 export const DEFAULT_TIMEOUT_MS = 15000;
 export const CREATE_COMPLAINT_TIMEOUT_MS = 45000;
 
+// DRF session token is memory-only; never write it to local/session storage.
+let apiAuthToken = '';
+
+export function setApiAuthToken(token) {
+  apiAuthToken = typeof token === 'string' ? token.trim() : '';
+}
+
+export function clearApiAuthToken() {
+  apiAuthToken = '';
+}
+
 export class ApiError extends Error {
   constructor({ status, code, message, details = null, retryAfterSeconds = null, payload = null }) {
     super(message);
@@ -93,6 +104,11 @@ export async function apiRequest(
     Accept: 'application/json',
     ...headers,
   };
+  const normalizedPath = path.replace(/\\/+$/, '');
+  const isTokenLoginRequest = normalizedPath.endsWith('/auth/token');
+  if (apiAuthToken && !isTokenLoginRequest && !requestHeaders.Authorization) {
+    requestHeaders.Authorization = `Token ${apiAuthToken}`;
+  }
 
   if (body !== undefined) {
     requestHeaders['Content-Type'] = 'application/json';
