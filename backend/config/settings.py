@@ -212,7 +212,7 @@ CORS_ALLOW_HEADERS = [
 
 # --- External services (server-side only; never exposed to React) ---------
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash").strip()
 GEMINI_TIMEOUT_SECONDS = env_int("GEMINI_TIMEOUT_SECONDS", 15)
 GEMINI_MAX_RETRIES = env_int("GEMINI_MAX_RETRIES", 1)
 
