@@ -154,7 +154,7 @@ class AgentRunViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     permission_classes = [IsAuthenticatedIfRequired]
 
     def get_permissions(self):
-        if self.action in ("approve", "reject", "retry_notification"):
+        if self.action in ("approve", "reject", "retry_notification", "retry"):
             return [IsAuthenticatedIfRequired(), IsOperatorIfRequired()]
         return super().get_permissions()
 
