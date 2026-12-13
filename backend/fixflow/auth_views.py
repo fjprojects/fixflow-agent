@@ -82,6 +82,10 @@ class VerifyEmailSerializer(serializers.Serializer):
     code = serializers.RegexField(regex=r"^\d{6}$", max_length=6, min_length=6)
 
 
+class ResendVerificationSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+
+
 class RateLimitedObtainAuthToken(ObtainAuthToken):
     """Issue a per-user DRF token with anonymous login throttling."""
 
@@ -227,4 +231,56 @@ class VerifyReporterEmailView(APIView):
         return Response(
             {"token": token.key, "user": public_user_data(user)},
             status=status.HTTP_200_OK,
+        )
+
+
+
+class ResendReporterVerificationView(APIView):
+    """Resend a one-time code without disclosing whether an email has an account."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verify_email"
+
+    def post(self, request):
+        serializer = ResendVerificationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not settings.RESEND_API_KEY:
+            return Response(
+                {"error": {"code": "EMAIL_VERIFICATION_UNAVAILABLE", "message": "Email verification is not configured yet."}},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        email = serializer.validated_data["email"].strip().lower()
+        user = User.objects.filter(email__iexact=email, is_active=False).first()
+        if user:
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            AccountEmailVerification.objects.update_or_create(
+                user=user,
+                defaults={
+                    "code_hash": make_password(code),
+                    "expires_at": timezone.now() + timedelta(minutes=10),
+                    "attempts": 0,
+                },
+            )
+            try:
+                ResendClient().send(
+                    to=[user.email],
+                    subject="Your new FixFlow Agent verification code",
+                    body_text=(
+                        f"Hello {user.first_name},\\n\\n"
+                        f"Your new FixFlow Agent verification code is: {code}\\n\\n"
+                        "This code expires in 10 minutes. If you did not request it, ignore this email."
+                    ),
+                    idempotency_key=f"fixflow-resend-{user.pk}-{uuid.uuid4()}",
+                )
+            except ExternalServiceError:
+                return Response(
+                    {"error": {"code": "VERIFICATION_EMAIL_FAILED", "message": "We could not send the verification email. Please try again."}},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+        return Response(
+            {"detail": "If the account is awaiting verification, a new code has been sent."},
+            status=status.HTTP_202_ACCEPTED,
         )
