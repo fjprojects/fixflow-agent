@@ -208,7 +208,7 @@ export function AppShell({
             className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 lg:hidden"
           >
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 return (
