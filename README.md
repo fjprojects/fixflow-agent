@@ -62,7 +62,11 @@ Complaint → Plan → Tool execution → Draft work order → User approval →
 
 ---
 
-## AI-assisted development disclosure\n\nThe project was developed individually during the hackathon. AI coding/review assistants used during development included ChatGPT, Google Antigravity, OpenCode, and Freebuff. The participant reviewed and integrated the generated changes and is responsible for the submitted code.\n\n## Architecture & Technology
+## AI-assisted development disclosure
+
+The project was developed individually during the hackathon. AI coding/review assistants used during development included ChatGPT, Google Antigravity, OpenCode, and Freebuff. The participant reviewed and integrated the generated changes and is responsible for the submitted code.
+
+## Architecture & Technology
 
 | Layer | Stack | Location |
 | :--- | :--- | :--- |
@@ -168,6 +172,7 @@ python manage.py test fixflow.tests
 
 - **Operator sign-in only**: Production currently uses a provisioned operator account. Self-service student/staff registration is in draft PR #6, has not passed a recorded backend test run, and is not deployed. Do not advertise public sign-up until the PR is tested and a verified Resend sender domain is configured.
 - **External integrations**: Supabase PostgreSQL is connected. Gemini has been live-verified for the production Wi-Fi run described above. Resend variables are present, but the sender is `onboarding@resend.dev`; campus-wide email delivery and reporter verification emails have not been verified with an owned, DNS-verified sending domain.
-- **Supabase RLS hardening**: Row Level Security is disabled on 18 public tables. A read-only privilege check found that the `anon` and `authenticated` roles currently have no `SELECT`, `INSERT`, `UPDATE`, or `DELETE` table privileges on the checked FixFlow tables; nevertheless, enable appropriately designed RLS policies before exposing the Supabase Data API or adding direct client access. Django's tables are owned by `postgres`; verify the production `DATABASE_URL` role before enabling RLS so backend access is not disrupted.\n- **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
+- **Supabase RLS hardening**: Row Level Security is disabled on 18 public tables. A read-only privilege check found that the `anon` and `authenticated` roles currently have no `SELECT`, `INSERT`, `UPDATE`, or `DELETE` table privileges on the checked FixFlow tables; nevertheless, enable appropriately designed RLS policies before exposing the Supabase Data API or adding direct client access. Django's tables are owned by `postgres`; verify the production `DATABASE_URL` role before enabling RLS so backend access is not disrupted.
+- **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
 - **Duplicate Prevention**: Duplicate approvals are blocked with HTTP 409 unless an operator provides an audited, explicit override reason.
 - **Synchronous Intake Latency**: `POST /api/v1/complaints/` runs planning and tool lookups synchronously before returning; the frontend configures a 45-second timeout to accommodate Gemini calls and retries.
