@@ -126,10 +126,7 @@ in CI. The simultaneous-approval race test enables itself only when
 
 ## Limitations
 
-- Gemini/Resend/Supabase are implemented as real HTTP/DB clients but
-  were **not** live-verified in the dev environment (no credentials
-  available there); they are covered by mocked unit/API tests plus the
-  opt-in live tests above. Do not claim live delivery without keys.
+- **Production integration evidence (13 Dec 2026)**: Supabase PostgreSQL is connected and persisted a live work order. Gemini was live-verified with `gemini-3.5-flash`; one production Wi-Fi complaint run recorded `plan_source=gemini`, category `IT_NETWORK`, and five tool calls. This does not replace the mocked automated test suite. Resend is configured with the shared test sender, but actual delivery to a campus recipient has not been verified.
 - Planning/tools execute synchronously on complaint creation (and
   retry), so API responses show the post-execution state
   (`AWAITING_APPROVAL`, etc.) rather than lingering in `RECEIVED`;
@@ -140,11 +137,9 @@ in CI. The simultaneous-approval race test enables itself only when
   there); production concurrency guarantees rely on PostgreSQL
   `select_for_update` via `DATABASE_URL` (the simultaneous-start race
   test is gated to PostgreSQL and skips on SQLite).
-- The frontend does not yet send `Authorization` / `X-Approval-Token`
-  headers (SEC-20 client gap): with production settings the API
-  correctly refuses unauthenticated calls, so a public deployment via
-  the current frontend requires the demo configuration or that client
-  change. Never deploy the demo configuration publicly.
+- The live frontend supports operator sign-in and keeps the DRF token in browser memory. Protected approval/rejection actions also require the separate `APPROVAL_API_TOKEN`, entered in the in-memory approval-token field. Production is operator-only; reporter self-registration remains in draft PR #6 and is not deployed.
+- **Supabase security follow-up**: RLS is disabled on 18 public tables. A read-only grant check found no `SELECT`, `INSERT`, `UPDATE`, or `DELETE` table privileges for `anon` or `authenticated` on the checked FixFlow tables, but RLS should still be enabled with an access policy design before exposing the Supabase Data API or adding direct client access. Confirm the production DB connection role before applying an RLS migration.
+- **Email limitation**: `onboarding@resend.dev` is a shared test sender. Verify a domain you own in Resend and configure its sender before enabling public email verification or claiming live campus email delivery.
 - Production checklist: `DJANGO_DEBUG=false`, real `DJANGO_SECRET_KEY`,
   explicit `DJANGO_ALLOWED_HOSTS`, `APPROVAL_API_TOKEN` set,
   `DATABASE_URL` (Postgres), `CORS_ALLOWED_ORIGINS` for the deployed
