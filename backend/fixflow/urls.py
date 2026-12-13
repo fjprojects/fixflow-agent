@@ -1,7 +1,8 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from .auth_views import (\n    RateLimitedObtainAuthToken,\n    ReporterRegistrationView,\n    VerifyReporterEmailView,\n)
+from .auth_views import (\n    RateLimitedObtainAuthToken,\n    ReporterRegistrationView,
+    ResendReporterVerificationView,\n    VerifyReporterEmailView,\n)
 
 from .views import AgentRunViewSet, ComplaintViewSet, HealthView, WorkOrderViewSet
 
@@ -14,6 +15,7 @@ urlpatterns = [
     path("auth/token/", RateLimitedObtainAuthToken.as_view(), name="api-token-auth"),
     path("auth/register/", ReporterRegistrationView.as_view(), name="api-register"),
     path("auth/verify-email/", VerifyReporterEmailView.as_view(), name="api-verify-email"),
+    path("auth/resend-verification/", ResendReporterVerificationView.as_view(), name="api-resend-verification"),
     path("health/", HealthView.as_view(), name="health"),
     *router.urls,
 ]
