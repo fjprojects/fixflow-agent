@@ -159,7 +159,12 @@ else:
         }
     }
 
-AUTH_PASSWORD_VALIDATORS = []
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 10}},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_I18N = True
@@ -185,6 +190,8 @@ REST_FRAMEWORK = {
         "intake": os.environ.get("FIXFLOW_INTAKE_RATE", "100/hour"),
         "approval": os.environ.get("FIXFLOW_APPROVAL_RATE", "100/hour"),
         "auth": os.environ.get("FIXFLOW_AUTH_RATE", "5/minute"),
+        "register": os.environ.get("FIXFLOW_REGISTER_RATE", "3/hour"),
+        "verify_email": os.environ.get("FIXFLOW_VERIFY_EMAIL_RATE", "10/hour"),
     },
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
     "PAGE_SIZE": 25,
