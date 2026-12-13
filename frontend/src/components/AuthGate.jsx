@@ -112,6 +112,27 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
     }
   }
 
+  async function handleResend(event) {
+    event.preventDefault();
+    setError('');
+    setNotice('');
+    setIsSubmitting(true);
+    try {
+      await apiRequest('/auth/resend-verification/', {
+        method: 'POST',
+        body: { email: email.trim() },
+        timeoutMs: 10000,
+      });
+      setScreen('verify');
+      setVerificationCode('');
+      setNotice('If this account is awaiting verification, a new code has been sent.');
+    } catch (err) {
+      setError(err?.message || 'Unable to resend the verification code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
   function switchScreen(next) {
     setError('');
     setNotice('');
@@ -236,6 +257,22 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
           </form>
         )}
 
+        {screen === 'resend' && (
+          <form onSubmit={handleResend} className="mt-7 space-y-4">
+            <div>
+              <label htmlFor="fixflow-resend-email" className="mb-1.5 block text-xs font-semibold text-slate-300">Account email</label>
+              <input id="fixflow-resend-email" required type="email" autoComplete="email" value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white outline-none focus:border-indigo-400" />
+            </div>
+            <button type="submit" disabled={isSubmitting || !email.trim()}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">
+              {isSubmitting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <MailCheck className="h-4 w-4" />}
+              {isSubmitting ? 'Sending…' : 'Resend verification code'}
+            </button>
+          </form>
+        )}
+
         {screen === 'verify' && (
           <form onSubmit={handleVerify} className="mt-7 space-y-4">
             <div className="rounded-lg border border-indigo-800 bg-indigo-950/50 p-3 text-xs leading-5 text-indigo-100">
@@ -262,9 +299,14 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
 
         <div className="mt-5 flex flex-col items-center gap-2 text-xs text-slate-400">
           {isLogin && (
-            <button type="button" onClick={() => switchScreen('register')} className="font-semibold text-indigo-300 hover:text-indigo-200">
-              New here? Create a student/staff account
-            </button>
+            <>
+              <button type="button" onClick={() => switchScreen('register')} className="font-semibold text-indigo-300 hover:text-indigo-200">
+                New here? Create a student/staff account
+              </button>
+              <button type="button" onClick={() => switchScreen('resend')} className="text-slate-400 hover:text-slate-200">
+                Need another verification code?
+              </button>
+            </>
           )}
           {isRegister && (
             <button type="button" onClick={() => switchScreen('login')} className="font-semibold text-indigo-300 hover:text-indigo-200">
@@ -272,8 +314,18 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
             </button>
           )}
           {screen === 'verify' && (
-            <button type="button" onClick={() => switchScreen('register')} className="font-semibold text-indigo-300 hover:text-indigo-200">
-              Back to registration
+            <>
+              <button type="button" onClick={() => switchScreen('resend')} className="font-semibold text-indigo-300 hover:text-indigo-200">
+                Resend verification code
+              </button>
+              <button type="button" onClick={() => switchScreen('login')} className="text-slate-400 hover:text-slate-200">
+                Back to sign in
+              </button>
+            </>
+          )}
+          {screen === 'resend' && (
+            <button type="button" onClick={() => switchScreen('login')} className="font-semibold text-indigo-300 hover:text-indigo-200">
+              Back to sign in
             </button>
           )}
           <p className="flex items-center gap-1 text-center text-[11px] leading-5 text-slate-500">
