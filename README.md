@@ -66,6 +66,18 @@ Complaint → Plan → Tool execution → Draft work order → User approval →
 
 The project was developed individually during the hackathon. AI coding/review assistants used during development included ChatGPT, Google Antigravity, OpenCode, and Freebuff. The participant reviewed and integrated the generated changes and is responsible for the submitted code.
 
+## Verified Production Walkthrough (13 December 2026)
+
+The following evidence is from the live production run for the Science Block / Computer Lab 2 Wi-Fi outage:
+
+- Gemini successfully returned a structured plan; the backend logged `gemini plan accepted` and the persisted run records `plan_source: gemini`.
+- The final classification was `IT_NETWORK`, with a draft work order assigned to Jordan Lee in Campus IT & Networking.
+- Five allowlisted backend tools ran and their execution records were stored.
+- An earlier incorrect Plumbing recommendation was rejected by the operator before it created a work order.
+- The corrected IT_NETWORK draft was approved. Supabase then stored work order **WO-2026-0001** and the agent run reached `COMPLETED`.
+- Email was explicitly not authorized and is recorded as `skipped_by_user`.
+- This proves work-order creation and tracking, not physical repair completion. The assigned technician still needs to perform and confirm the Wi-Fi repair.
+
 ## Architecture & Technology
 
 | Layer | Stack | Location |
@@ -170,7 +182,7 @@ python manage.py test fixflow.tests
 
 ## Known Limitations
 
-- **Operator sign-in only**: Production currently uses a provisioned operator account. Self-service student/staff registration is in draft PR #6, has not passed a recorded backend test run, and is not deployed. Do not advertise public sign-up until the PR is tested and a verified Resend sender domain is configured.
+- **Operator sign-in only**: Production currently uses a provisioned operator account. Self-service student/staff registration is in draft PR #6. Its CI backend and frontend suites pass, but the feature is not deployed. Do not advertise public sign-up until it is reviewed/merged and a verified Resend sender domain is configured.
 - **External integrations**: Supabase PostgreSQL is connected. Gemini has been live-verified for the production Wi-Fi run described above. Resend variables are present, but the sender is `onboarding@resend.dev`; campus-wide email delivery and reporter verification emails have not been verified with an owned, DNS-verified sending domain.
 - **Supabase RLS hardening**: Row Level Security is disabled on 18 public tables. A read-only privilege check found that the `anon` and `authenticated` roles currently have no `SELECT`, `INSERT`, `UPDATE`, or `DELETE` table privileges on the checked FixFlow tables; nevertheless, enable appropriately designed RLS policies before exposing the Supabase Data API or adding direct client access. Django's tables are owned by `postgres`; verify the production `DATABASE_URL` role before enabling RLS so backend access is not disrupted.
 - **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
