@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAuth } from './AuthGate';
 import {
   Wrench,
   Radio,
@@ -39,6 +40,11 @@ export function AppShell({
   children,
 }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { user } = useAuth();
+  const isOperator = user ? Boolean(user.is_operator) : true;
+  const visibleNavItems = isOperator
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((item) => ["dashboard", "new-complaint", "execution", "work-orders", "history"].includes(item.id));
   const isApiOk = healthStatus?.status === 'ok';
   const isApiDegraded = healthStatus?.status === 'degraded';
 
@@ -166,7 +172,7 @@ export function AppShell({
             className="hidden border-t border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-900/70 lg:block"
           >
             <div className="mx-auto flex max-w-7xl items-center gap-1 px-6 py-1.5">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 return (
@@ -202,7 +208,7 @@ export function AppShell({
             className="border-t border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900 lg:hidden"
           >
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 return (

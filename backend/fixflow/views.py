@@ -21,7 +21,7 @@ from .serializers import (
     RejectSerializer,
     WorkOrderSerializer,
 )
-from .permissions import IsAuthenticatedIfRequired, is_operator, scope_complaints_for_user
+from .permissions import IsAuthenticatedIfRequired, IsOperatorIfRequired, is_operator, scope_complaints_for_user
 from .services import orchestrator
 from .throttles import ApprovalThrottle, IntakeThrottle
 
@@ -152,6 +152,11 @@ class AgentRunViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     serializer_class = AgentRunSerializer
     lookup_field = "pk"
     permission_classes = [IsAuthenticatedIfRequired]
+
+    def get_permissions(self):
+        if self.action in ("approve", "reject", "retry_notification", "retry"):
+            return [IsAuthenticatedIfRequired(), IsOperatorIfRequired()]
+        return super().get_permissions()
 
     def get_throttles(self):
         if self.action in ("approve", "reject", "retry_notification", "retry"):

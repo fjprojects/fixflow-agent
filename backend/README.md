@@ -39,14 +39,26 @@ approval actions unless `APPROVAL_API_TOKEN` is set. Copying
   operators who see everything; regular users are reporters).
 - Issue tokens with `python manage.py drf_create_token <username>` and
   send `Authorization: Token <key>` (session auth also works, with CSRF).
+- Students/staff can create reporter accounts with `POST /api/v1/auth/register/`;
+  the account remains inactive until a one-time email code is verified via
+  `POST /api/v1/auth/verify-email/`. Codes are hashed in PostgreSQL, expire
+  after 10 minutes, and are rate-limited. `POST /api/v1/auth/resend-verification/`
+  can issue a replacement code without disclosing whether an email is registered.
+- Self-registration always creates a normal reporter (`is_staff=false`,
+  `is_superuser=false`). Only a staff operator can approve/reject work orders
+  or retry their notifications. Operator accounts are provisioned separately
+  with `bootstrap_operator`; they cannot be created through public signup.
+- Reporter passwords are validated and stored using Django's password hasher;
+  they are never stored as plaintext. Reporter accounts and complaints are
+  stored in the same PostgreSQL database.
 - Regular users only see their own complaints/runs/work orders
   (object-level scoping by `reporter_email == user.email`), and
   authenticated creation must use their own email as `reporter_email`.
 - Approval actions additionally require `X-Approval-Token:
   <APPROVAL_API_TOKEN>` whenever that env var is set (mandatory in
-  production). **Frontend note:** the current frontend does not yet send
-  either header (SEC-20) — production deployments need that client
-  change; the backend enforces both today.
+  production). **Frontend login:** the production client signs in through `/auth/token/`
+  and keeps the returned DRF token in browser memory only. Registration
+  requires `RESEND_API_KEY` and a verified `RESEND_FROM_EMAIL` sender.
 
 ### Deployment operator bootstrap
 
@@ -58,6 +70,8 @@ For Vercel deployments, set `FIXFLOW_OPERATOR_USERNAME`, `FIXFLOW_OPERATOR_EMAIL
   `campus.edu`); changing the roster assignee needs an operator reason.
 - Intake and approval actions are rate-limited per user/IP
   (`FIXFLOW_INTAKE_RATE` / `FIXFLOW_APPROVAL_RATE`, default 100/hour).
+- Authentication, registration and email verification are throttled via
+  `FIXFLOW_AUTH_RATE`, `FIXFLOW_REGISTER_RATE`, and `FIXFLOW_VERIFY_EMAIL_RATE`.
 - Approving a work order that duplicates an existing incident
   (same building + room + category, counted once per distinct prior
   complaint) is **rejected with 409 `DUPLICATE_WORK_ORDER`** — details

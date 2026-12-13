@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.db import models
 
 from .enums import (
@@ -186,3 +187,25 @@ class IdempotencyRecord(models.Model):
                 fields=["run", "endpoint", "key"], name="uniq_run_endpoint_key"
             )
         ]
+
+
+
+class AccountEmailVerification(models.Model):
+    """Short-lived, one-time email verification challenge for reporter signup."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="email_verification",
+    )
+    code_hash = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "account email verification"
+        verbose_name_plural = "account email verifications"
+
+    def __str__(self):
+        return f"Email verification for {self.user_id}"

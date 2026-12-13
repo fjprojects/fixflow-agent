@@ -15,7 +15,7 @@ from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 
-from fixflow.models import AgentRun, EmailDelivery, WorkOrder
+from fixflow.models import AccountEmailVerification, AgentRun, EmailDelivery, WorkOrder
 
 from .test_api import approve_payload, complaint_payload, create_run, get_run
 
@@ -397,3 +397,122 @@ class ProductionConfigCheckTests(TestCase):
         run = get_run(client, run_id)
         for tool in run["tool_executions"]:
             self.assertNotIn("reporter_email", str(tool.get("output")))
+
+
+
+class ReporterRegistrationTests(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    @override_settings(RESEND_API_KEY="re_test_key", REQUIRE_AUTH=True)
+    @patch("fixflow.auth_views.ResendClient.send")
+    def test_registration_creates_inactive_reporter_and_verification_activates_it(self, send_email):
+        captured = {}
+
+        def capture_email(**kwargs):
+            captured["body_text"] = kwargs["body_text"]
+            return "resend-message-id"
+
+        send_email.side_effect = capture_email
+        registration = APIClient().post(
+            "/api/v1/auth/register/",
+            {
+                "username": "newreporter",
+                "email": "newreporter@campus.edu",
+                "first_name": "New",
+                "last_name": "Reporter",
+                "password": "Very-Secure-Password-2026!",
+                "password_confirm": "Very-Secure-Password-2026!",
+            },
+            format="json",
+        )
+        self.assertEqual(registration.status_code, 202, registration.content.decode())
+        user = User.objects.get(username="newreporter")
+        self.assertFalse(user.is_active)
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+        self.assertFalse(Token.objects.filter(user=user).exists())
+        self.assertTrue(AccountEmailVerification.objects.filter(user=user).exists())
+
+        import re
+        code = re.search(r"verification code is: (\d{6})", captured["body_text"]).group(1)
+        verified = APIClient().post(
+            "/api/v1/auth/verify-email/",
+            {"email": "newreporter@campus.edu", "code": code},
+            format="json",
+        )
+        self.assertEqual(verified.status_code, 200, verified.content.decode())
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+        self.assertIn("token", verified.json())
+        self.assertEqual(verified.json()["user"]["is_operator"], False)
+        self.assertFalse(AccountEmailVerification.objects.filter(user=user).exists())
+
+    @override_settings(RESEND_API_KEY="re_test_key", REQUIRE_AUTH=True)
+    @patch("fixflow.auth_views.ResendClient.send")
+    def test_incorrect_verification_code_does_not_activate_account(self, send_email):
+        send_email.return_value = "resend-message-id"
+        response = APIClient().post(
+            "/api/v1/auth/register/",
+            {
+                "username": "pendingreporter",
+                "email": "pendingreporter@campus.edu",
+                "first_name": "Pending",
+                "password": "Very-Secure-Password-2026!",
+                "password_confirm": "Very-Secure-Password-2026!",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 202)
+        user = User.objects.get(username="pendingreporter")
+        wrong = APIClient().post(
+            "/api/v1/auth/verify-email/",
+            {"email": user.email, "code": "000000"},
+            format="json",
+        )
+        self.assertEqual(wrong.status_code, 400)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    @override_settings(RESEND_API_KEY="", REQUIRE_AUTH=True)
+    def test_registration_fails_closed_when_resend_is_not_configured(self):
+        response = APIClient().post(
+            "/api/v1/auth/register/",
+            {
+                "username": "blockedreporter",
+                "email": "blockedreporter@campus.edu",
+                "first_name": "Blocked",
+                "password": "Very-Secure-Password-2026!",
+                "password_confirm": "Very-Secure-Password-2026!",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(User.objects.filter(username="blockedreporter").exists())
+
+
+class ReporterCannotApproveTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.reporter = make_user("reporter@campus.edu")
+        self.reporter_client = APIClient()
+        self.reporter_client.force_authenticate(user=self.reporter)
+        self.run_id = create_run(
+            self.reporter_client,
+            reporter_email="reporter@campus.edu",
+        ).json()["agent_run"]["id"]
+
+    @override_settings(REQUIRE_AUTH=True, APPROVAL_API_TOKEN="private-approval-token")
+    def test_reporter_cannot_approve_even_with_approval_header(self):
+        client = APIClient()
+        client.force_authenticate(user=self.reporter)
+        response = client.post(
+            f"/api/v1/agent-runs/{self.run_id}/approve/",
+            approve_payload(send_email=False),
+            format="json",
+            HTTP_X_APPROVAL_TOKEN="private-approval-token",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(WorkOrder.objects.exists())
