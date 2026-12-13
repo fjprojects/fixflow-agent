@@ -13,6 +13,7 @@ Campus maintenance teams receive unstructured incident reports across email, cha
 Key capabilities:
 - **Bilingual Complaint Intake**: Accepts English and Malayalam (`മലയാളം`) maintenance descriptions with building, room/zone, category, and urgency hints.
 - **Autonomous Triage & Tool Execution**: Generates a structured plan, runs read-only diagnostic lookups (building zone, existing complaints, open work orders, on-call technician roster, SLA target), and synthesizes a draft work order + email preview.
+- **Reporter Accounts**: Students/staff can create accounts with email verification; reporter accounts are persisted in PostgreSQL and scoped to their own complaints. Operator accounts remain separately provisioned.
 - **Human-in-the-Loop Approval Gate (`AWAITING_APPROVAL`)**: Pauses hard until an operator reviews, optionally overrides priority/assignee/safety notes, explicitly chooses whether to authorize Resend email dispatch (`send_email: true | false`, unchecked by default), and confirms execution or rejects with a reason.
 - **Post-Execution Verification & Partial-Failure Recovery**: Re-reads the persisted work order from the database, checks SLA assignment and email delivery ID, and—if Resend fails after the work order is saved—surfaces an amber partial-failure state (`EMAIL_DISPATCH_FAILED`) with an idempotent **notification-only retry** that never duplicates the work order.
 
