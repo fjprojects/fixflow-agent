@@ -48,7 +48,11 @@ approval actions unless `APPROVAL_API_TOKEN` is set. Copying
   either header (SEC-20) — production deployments need that client
   change; the backend enforces both today.
 
-### Abuse controls
+### Deployment operator bootstrap
+
+For Vercel deployments, set `FIXFLOW_OPERATOR_USERNAME`, `FIXFLOW_OPERATOR_EMAIL`, and `FIXFLOW_OPERATOR_PASSWORD` as encrypted environment variables. Run `python manage.py migrate && python manage.py bootstrap_operator` as the build command. The command creates or rotates one staff/superuser account from those secrets; it never prints the password. Use `VITE_REQUIRE_LOGIN=true` in the production frontend. The frontend token is held in memory and is cleared on refresh/sign-out.
+
+## Abuse controls
 
 - Recipients are restricted to `EMAIL_ALLOWED_DOMAINS` (default
   `campus.edu`); changing the roster assignee needs an operator reason.

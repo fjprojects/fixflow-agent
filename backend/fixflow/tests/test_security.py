@@ -90,6 +90,21 @@ class AuthAndScopingTests(TestCase):
         self.assertEqual(listed.status_code, 200)
         self.assertEqual(listed.json()["count"], 1)
 
+    def test_login_endpoint_issues_token_for_valid_credentials(self):
+        self.alice.set_password("valid-test-password-123")
+        self.alice.save(update_fields=["password"])
+
+        response = APIClient().post(
+            "/api/v1/auth/token/",
+            {"username": self.alice.username, "password": "valid-test-password-123"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        self.assertIn("token", response.json())
+        self.assertTrue(
+            Token.objects.filter(user=self.alice, key=response.json()["token"]).exists()
+        )
+
     @override_settings(REQUIRE_AUTH=True)
     def test_anonymous_blocked_when_auth_required_but_health_open(self):
         anon = APIClient()
