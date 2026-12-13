@@ -4,7 +4,7 @@
 
 > **Live production app:** [FixFlow Agent](https://fixflow-agent-frontend.vercel.app)  
 > **Backend health endpoint:** [Django API health](https://fixflow-agent-api.vercel.app/api/v1/health/)  
-> The app requires operator sign-in. The live build is connected to Supabase PostgreSQL. The dashboard currently reports Gemini fallback unless a valid `GEMINI_API_KEY` is configured in the backend environment. Resend is configured with its shared test sender; it is not yet configured for public campus-wide email verification.
+> The live app currently uses a provisioned operator account and Supabase PostgreSQL. Gemini was live-verified in production on 13 December 2026: the Wi-Fi complaint run was accepted by Gemini and classified as `IT_NETWORK`. Resend configuration is present, but the shared test sender is not verified for campus-wide delivery. Self-service reporter registration is not part of the production deployment.
 
 ---
 
@@ -22,12 +22,11 @@ Key capabilities:
 
 ## Intended User & Field Verification Status
 
-- **Intended Users**: Campus Facilities Duty Managers, Maintenance Operations Coordinators, and Building Supervisors who triage daily plumbing, electrical, HVAC, structural, IT, safety, and custodial issues across campus buildings.
-- **Real User & Task-Timing Evidence (Pending participant validation; do not present estimates as measured facts)**:
-  - *Named Real User / Role*: Not yet independently validated with a named campus facilities user. The intended role is a Campus Facilities Duty Manager or Maintenance Operations Coordinator.
-  - *Manual vs. Agent Task Timing*: No stopwatch-measured comparison has been completed yet. Add measured times from a real person before making time-savings claims.
-
----
+- **Intended users**: Campus Facilities Duty Managers, Maintenance Operations Coordinators, and Building Supervisors who triage daily plumbing, electrical, HVAC, structural, IT, safety, and custodial issues.
+- **Task demonstrated in production**: Triage a campus Wi-Fi outage reported for Science Block, Computer Lab 2; identify the responsible team; check duplicates; find the technician; prepare and approve a work order.
+- **Real-user validation**: A real campus facilities participant has not yet been interviewed or recorded by name/role. The intended user role is not a substitute for a validated participant. Add the participant's first name or role with their consent before claiming field validation.
+- **Measured agent timing**: Production logs recorded approximately **8.3 seconds** from complaint receipt to the agent reaching `AWAITING_APPROVAL` for the demonstrated Wi-Fi run (13 December 2026, 13:47:50.677–13:47:58.991 UTC). This measures AI planning and read-only tool execution only; it excludes human review, approval, and work-order creation.
+- **Manual timing**: Not yet measured with a real campus user performing the same task. No time-saving percentage is claimed. Record the participant's manual start/end time and compare like-for-like stages before making a speed claim.
 
 ## Manual Workflow vs. Agent Workflow
 
@@ -54,7 +53,7 @@ Complaint → Plan → Tool execution → Draft work order → User approval →
 
 ## How AI Is Used
 
-- **Gemini API (`GEMINI_MODEL`, default `gemini-2.0-flash`)** is implemented for complaint classification, execution plan wording, allowlisted tool selection/ordering, summary title generation, and safety notes/action checklist drafting. The current production dashboard has shown `Gemini: Fallback`; configure a valid backend `GEMINI_API_KEY` and verify the live status before claiming Gemini is active.
+- **Gemini API** is used for complaint classification, execution-plan generation, allowlisted tool selection/ordering, summary title generation, and safety notes/action checklist drafting. Production is configured with `GEMINI_MODEL=gemini-3.5-flash`. On 13 December 2026, a live production run logged `gemini plan accepted`; the persisted run records `plan_source: gemini`, category `IT_NETWORK`, and five tool calls. The backend still has a deterministic English/Malayalam fallback for unavailable or invalid model responses.
 - **Strict Safety Guardrails**:
   - Gemini can only select tools from the backend registry allowlist and **cannot supply tool arguments, technician emails, or database IDs** (all arguments and technician assignments are canonicalized server-side).
   - Required diagnostic tools omitted by the model are appended deterministically.
@@ -167,8 +166,8 @@ python manage.py test fixflow.tests
 
 ## Known Limitations
 
-- **Operator sign-in only**: The production app currently uses a provisioned operator account. Self-service student/staff registration is under review in draft PR #6 and is not part of the live production deployment.
-- **External integrations**: Supabase PostgreSQL migrations have completed in production. Resend's API key and test sender are configured, but real email delivery to campus users has not yet been verified. Gemini remains on deterministic fallback until a valid production `GEMINI_API_KEY` is added and confirmed.
-- **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
+- **Operator sign-in only**: Production currently uses a provisioned operator account. Self-service student/staff registration is in draft PR #6, has not passed a recorded backend test run, and is not deployed. Do not advertise public sign-up until the PR is tested and a verified Resend sender domain is configured.
+- **External integrations**: Supabase PostgreSQL is connected. Gemini has been live-verified for the production Wi-Fi run described above. Resend variables are present, but the sender is `onboarding@resend.dev`; campus-wide email delivery and reporter verification emails have not been verified with an owned, DNS-verified sending domain.
+- **Supabase RLS hardening**: Row Level Security is disabled on 18 public tables. A read-only privilege check found that the `anon` and `authenticated` roles currently have no `SELECT`, `INSERT`, `UPDATE`, or `DELETE` table privileges on the checked FixFlow tables; nevertheless, enable appropriately designed RLS policies before exposing the Supabase Data API or adding direct client access. Django's tables are owned by `postgres`; verify the production `DATABASE_URL` role before enabling RLS so backend access is not disrupted.\n- **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
 - **Duplicate Prevention**: Duplicate approvals are blocked with HTTP 409 unless an operator provides an audited, explicit override reason.
 - **Synchronous Intake Latency**: `POST /api/v1/complaints/` runs planning and tool lookups synchronously before returning; the frontend configures a 45-second timeout to accommodate Gemini calls and retries.
