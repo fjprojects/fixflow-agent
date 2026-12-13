@@ -27,7 +27,7 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
   const [notice, setNotice] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  function completeSignIn(response) {
+  async function completeSignIn(response) {
     if (!response?.token) {
       throw new Error('The authentication server returned no access token.');
     }
@@ -38,7 +38,7 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
     setAuthenticated(true);
     setScreen('login');
     setNotice('');
-    onAuthenticated?.(response.user || null);
+    await onAuthenticated?.(response.user || null);
   }
 
   async function handleLogin(event) {
@@ -52,7 +52,7 @@ export function AuthGate({ enabled = false, onAuthenticated, children }) {
         body: { username: username.trim(), password },
         timeoutMs: 10000,
       });
-      completeSignIn(response);
+      await completeSignIn(response);
     } catch (err) {
       setError(err?.message || 'Unable to sign in. Check your username and password.');
     } finally {
