@@ -113,6 +113,7 @@ Verify backend health at `http://localhost:8000/api/v1/health/`.
 | :--- | :--- | :--- |
 | `VITE_API_BASE_URL` | `http://localhost:8000/api/v1` | Public URL of the Django REST API. |
 | `VITE_USE_MOCK_API` | `false` | Set `true` only for explicit offline UI Demo Mode. |
+| `VITE_REQUIRE_LOGIN` | `false` | Set `true` in production to require the Django operator login. The DRF token remains in browser memory only. |
 
 *Security note:* Never place `GEMINI_API_KEY`, `RESEND_API_KEY`, `DATABASE_URL`, or `APPROVAL_API_TOKEN` in `VITE_*` variables. If the backend enforces `X-Approval-Token`, operators enter it at runtime in the UI where it is kept strictly in React memory.
 
@@ -156,15 +157,16 @@ python manage.py test fixflow.tests
    - Run `python manage.py check --deploy` to verify production settings.
 3. **Frontend (Vercel / Netlify)**:
    - Set root directory to `frontend/`, build command `npm run build`, output directory `dist`.
-   - Set `VITE_API_BASE_URL=https://<your-backend-domain>/api/v1` and `VITE_USE_MOCK_API=false`.
+   - Set `VITE_API_BASE_URL=https://<your-backend-domain>/api/v1`, `VITE_USE_MOCK_API=false`, and `VITE_REQUIRE_LOGIN=true`.
+   - Backend authentication: set `FIXFLOW_OPERATOR_USERNAME`, `FIXFLOW_OPERATOR_EMAIL`, and `FIXFLOW_OPERATOR_PASSWORD` as encrypted backend environment variables, then run `python manage.py migrate && python manage.py bootstrap_operator` during deployment. The login endpoint issues a DRF token; the frontend keeps it in memory only.
    - When approving or retrying notifications on a `DJANGO_DEBUG=false` backend, enter the `APPROVAL_API_TOKEN` in the UI's in-memory **Operator Approval Token** prompt.
 
 ---
 
 ## Known Limitations
 
-- **No Public Deployment Live in Repo Yet**: Hosting configurations and verified live URLs have not been added/deployed yet.
+- **Deployment in progress**: Hosting projects may exist before public backend/database integration has been verified. Do not treat a protected frontend preview or mock-mode deployment as the live production system.
 - **Unverified Live External Credentials**: Gemini, Resend, and Supabase PostgreSQL integrations are implemented and test-covered with mocks, but live end-to-end execution requires valid runtime API keys and DB URL.
 - **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
-- **Duplicate Prevention Is Advisory**: Duplicate matches are surfaced in tool traces and warnings at the approval gate, rather than hard-blocking creation of a second work order.
+- **Duplicate Prevention**: Duplicate approvals are blocked with HTTP 409 unless an operator provides an audited, explicit override reason.
 - **Synchronous Intake Latency**: `POST /api/v1/complaints/` runs planning and tool lookups synchronously before returning; the frontend configures a 45-second timeout to accommodate Gemini calls and retries.
