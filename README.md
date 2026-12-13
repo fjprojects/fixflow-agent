@@ -2,7 +2,9 @@
 
 **FixFlow Agent** is an AI-powered autonomous campus maintenance operations system built for **Edvinci AI Hackathon 2026 (PS-04 — Open Innovation)**. It turns unstructured facility complaints (in English or Malayalam) into verified, human-approved maintenance work orders with full execution traceability.
 
-> **Live Deployment Status:** No public deployment URL is configured in this repository yet. See [Deployment Instructions](#deployment-instructions) and [Known Limitations](#known-limitations) below.
+> **Live production app:** [FixFlow Agent](https://fixflow-agent-frontend.vercel.app)  
+> **Backend health endpoint:** [Django API health](https://fixflow-agent-api.vercel.app/api/v1/health/)  
+> The app requires operator sign-in. The live build is connected to Supabase PostgreSQL. The dashboard currently reports Gemini fallback unless a valid `GEMINI_API_KEY` is configured in the backend environment. Resend is configured with its shared test sender; it is not yet configured for public campus-wide email verification.
 
 ---
 
@@ -21,9 +23,9 @@ Key capabilities:
 ## Intended User & Field Verification Status
 
 - **Intended Users**: Campus Facilities Duty Managers, Maintenance Operations Coordinators, and Building Supervisors who triage daily plumbing, electrical, HVAC, structural, IT, safety, and custodial issues across campus buildings.
-- **Real User & Task-Timing Evidence (Pending Team Verification)**:
-  - *Named Real User / Role*: Pending team-supplied user validation details (not fabricated).
-  - *Manual vs. Agent Task Timing*: Pending stopwatch-measured benchmark runs comparing manual triage against the deployed FixFlow Agent workflow (not fabricated).
+- **Real User & Task-Timing Evidence (Pending participant validation; do not present estimates as measured facts)**:
+  - *Named Real User / Role*: Not yet independently validated with a named campus facilities user. The intended role is a Campus Facilities Duty Manager or Maintenance Operations Coordinator.
+  - *Manual vs. Agent Task Timing*: No stopwatch-measured comparison has been completed yet. Add measured times from a real person before making time-savings claims.
 
 ---
 
@@ -52,7 +54,7 @@ Complaint → Plan → Tool execution → Draft work order → User approval →
 
 ## How AI Is Used
 
-- **Gemini API (`GEMINI_MODEL`, default `gemini-2.0-flash`)** performs complaint classification, execution plan wording, allowlisted tool selection/ordering, summary title generation, and safety notes/action checklist drafting.
+- **Gemini API (`GEMINI_MODEL`, default `gemini-2.0-flash`)** is implemented for complaint classification, execution plan wording, allowlisted tool selection/ordering, summary title generation, and safety notes/action checklist drafting. The current production dashboard has shown `Gemini: Fallback`; configure a valid backend `GEMINI_API_KEY` and verify the live status before claiming Gemini is active.
 - **Strict Safety Guardrails**:
   - Gemini can only select tools from the backend registry allowlist and **cannot supply tool arguments, technician emails, or database IDs** (all arguments and technician assignments are canonicalized server-side).
   - Required diagnostic tools omitted by the model are appended deterministically.
@@ -61,12 +63,12 @@ Complaint → Plan → Tool execution → Draft work order → User approval →
 
 ---
 
-## Architecture & Technology
+## AI-assisted development disclosure\n\nThe project was developed individually during the hackathon. AI coding/review assistants used during development included ChatGPT, Google Antigravity, OpenCode, and Freebuff. The participant reviewed and integrated the generated changes and is responsible for the submitted code.\n\n## Architecture & Technology
 
 | Layer | Stack | Location |
 | :--- | :--- | :--- |
 | **Frontend SPA** | React 18, Vite, Tailwind CSS, Lucide Icons | [`frontend/`](./frontend) |
-| **Backend API** | Django, Django REST Framework, `django-cors-headers` | [`backend/`](./backend) *(on `backend-agent` / integrated branches)* |
+| **Backend API** | Django, Django REST Framework, `django-cors-headers` | [`backend/`](./backend) |
 | **AI Reasoning** | Google Gemini API (structured JSON + deterministic fallback) | `backend/fixflow/services/clients.py` |
 | **Database** | Supabase PostgreSQL (production) / SQLite (local dev) | `backend/config/settings.py` |
 | **Email Dispatch** | Resend API (post-approval only, with `Idempotency-Key`) | `backend/fixflow/services/clients.py` |
@@ -165,8 +167,8 @@ python manage.py test fixflow.tests
 
 ## Known Limitations
 
-- **Deployment in progress**: Hosting projects may exist before public backend/database integration has been verified. Do not treat a protected frontend preview or mock-mode deployment as the live production system.
-- **Unverified Live External Credentials**: Gemini, Resend, and Supabase PostgreSQL integrations are implemented and test-covered with mocks, but live end-to-end execution requires valid runtime API keys and DB URL.
+- **Operator sign-in only**: The production app currently uses a provisioned operator account. Self-service student/staff registration is under review in draft PR #6 and is not part of the live production deployment.
+- **External integrations**: Supabase PostgreSQL migrations have completed in production. Resend's API key and test sender are configured, but real email delivery to campus users has not yet been verified. Gemini remains on deterministic fallback until a valid production `GEMINI_API_KEY` is added and confirmed.
 - **Unauthenticated Read/Intake Endpoints in Default Config**: `GET /complaints/`, `GET /agent-runs/{id}/`, `GET /work-orders/`, and `POST /complaints/` do not require user accounts by default; only mutating approval/retry endpoints enforce `X-Approval-Token` when `APPROVAL_API_TOKEN` is set or `DJANGO_DEBUG=false`.
 - **Duplicate Prevention**: Duplicate approvals are blocked with HTTP 409 unless an operator provides an audited, explicit override reason.
 - **Synchronous Intake Latency**: `POST /api/v1/complaints/` runs planning and tool lookups synchronously before returning; the frontend configures a 45-second timeout to accommodate Gemini calls and retries.
