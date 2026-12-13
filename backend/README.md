@@ -43,10 +43,12 @@ approval actions unless `APPROVAL_API_TOKEN` is set. Copying
   (object-level scoping by `reporter_email == user.email`), and
   authenticated creation must use their own email as `reporter_email`.
 - Approval actions additionally require `X-Approval-Token:
-  <APPROVAL_API_TOKEN>` whenever that env var is set (mandatory in
-  production). **Frontend note:** the current frontend does not yet send
-  either header (SEC-20) — production deployments need that client
-  change; the backend enforces both today.
+  <APPROVAL_API_TOKEN>` in production. The deployed frontend signs in
+  through `/auth/token/` and keeps its DRF token in browser memory;
+  approval tokens are entered separately and are also kept in memory.
+- Production access is currently operator-only. Self-service reporter
+  registration is not deployed; the registration implementation remains
+  an unmerged draft pull request.
 
 ### Deployment operator bootstrap
 
