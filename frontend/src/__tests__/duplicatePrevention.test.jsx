@@ -59,8 +59,12 @@ function makeDuplicateRun(overrides = {}) {
               work_order_id: 'wo-1',
               work_order_number: 'WO-2026-0001',
               complaint_id: 'cmp-1',
+              status: 'OPEN',
+              category: 'PLUMBING',
               title: 'PLUMBING issue in Science Hall B (Room 204 - Chemistry Lab)',
               priority: 'EMERGENCY',
+              building: 'Science Hall B',
+              room_or_zone: 'Room 204 - Chemistry Lab',
               created_at: '2026-12-12T10:05:00Z',
             },
           ],
@@ -150,7 +154,7 @@ describe('Duplicate prevention frontend experience', () => {
     // 2. Underlying matching work-order number, location, status, and prior complaint preview
     expect(warning).toHaveTextContent('WO-2026-0001');
     expect(warning).toHaveTextContent('Science Hall B — Room 204 - Chemistry Lab');
-    expect(warning).toHaveTextContent(/Active \/ Persisted Work Order/i);
+    expect(warning).toHaveTextContent(/Status: OPEN/i);
     expect(warning).toHaveTextContent(/Water leaking steadily from ceiling pipe above fume hood #3/i);
 
     // 3. Ordinary Approve & Execute button is disabled by default
@@ -319,5 +323,89 @@ describe('Duplicate prevention frontend experience', () => {
 
     const approveBtn = screen.getByRole('button', { name: /Approve & Execute/i });
     expect(approveBtn).toBeEnabled();
+  });
+
+  it('8: ignores unrelated-category work orders in the same room and surfaces late 409 DUPLICATE_WORK_ORDER matched_work_orders', async () => {
+    const user = userEvent.setup();
+    const differentCategoryRun = makeDuplicateRun({
+      tool_executions: [
+        {
+          id: 't-diff-1',
+          tool_name: 'check_open_work_orders',
+          arguments: { building: 'Science Hall B', room_or_zone: 'Room 204 - Chemistry Lab' },
+          status: 'completed',
+          duration_ms: 40,
+          output: {
+            open_matches: 1,
+            work_orders: [
+              {
+                work_order_id: 'wo-elec-1',
+                work_order_number: 'WO-2026-0010',
+                complaint_id: 'cmp-elec-1',
+                status: 'OPEN',
+                category: 'ELECTRICAL',
+                title: 'Light fixture replacement',
+                priority: 'LOW',
+                created_at: '2026-12-12T09:00:00Z',
+              },
+            ],
+            active_runs: [],
+          },
+        },
+      ],
+      draft_work_order: {
+        title: 'PLUMBING: Science Hall B (Room 204 - Chemistry Lab)',
+        building: 'Science Hall B',
+        room_or_zone: 'Room 204 - Chemistry Lab',
+        category: 'PLUMBING',
+        priority: 'EMERGENCY',
+        assigned_to_name: 'Marcus Vance',
+        assigned_to_email: 'mvance-facilities@campus.edu',
+        sla_target_minutes: 30,
+        safety_notes: 'Check pipe.',
+        duplicate_matches: 0,
+        duplicate_work_orders: [],
+        action_items: ['Inspect pipe'],
+      },
+    });
+
+    const approveMock = vi.fn().mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'DUPLICATE_WORK_ORDER',
+        message: 'A duplicate work order already exists for this building, room and category.',
+        details: {
+          duplicate_matches: 1,
+          matched_work_orders: [
+            {
+              work_order_id: 'wo-late-1',
+              work_order_number: 'WO-2026-0099',
+              status: 'OPEN',
+              category: 'PLUMBING',
+              priority: 'EMERGENCY',
+              building: 'Science Hall B',
+              room_or_zone: 'Room 204 - Chemistry Lab',
+              created_at: '2026-12-12T12:04:00Z',
+            },
+          ],
+        },
+      })
+    );
+    const service = makeServiceForRun(differentCategoryRun, approveMock);
+
+    render(<App customService={service} initialUseSimulation={false} initialTab="approvals" />);
+
+    await user.click(await screen.findByRole('button', { name: /Load Next Pending Draft/i }));
+
+    // Unrelated ELECTRICAL work order must NOT block PLUMBING approval
+    expect(screen.queryByRole('region', { name: /Duplicate work order warning/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Approve & Execute/i }));
+    await user.click(screen.getByRole('button', { name: /Confirm & Execute/i }));
+
+    // Concurrent 409 DUPLICATE_WORK_ORDER surfaces matched WO-2026-0099 and blocks default approval
+    expect(await screen.findByText(/Duplicate Work Order Blocked \(HTTP 409\)/i)).toBeInTheDocument();
+    const warning = screen.getByRole('region', { name: /Duplicate work order warning/i });
+    expect(warning).toHaveTextContent('WO-2026-0099');
+    expect(screen.getByRole('button', { name: /Approve & Execute/i })).toBeDisabled();
   });
 });

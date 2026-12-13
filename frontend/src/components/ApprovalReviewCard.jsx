@@ -13,6 +13,7 @@ export function ApprovalReviewCard({
   onApprove,
   onReject,
   isActing,
+  apiErrorInfo = null,
   approvalToken = '',
   onChangeApprovalToken,
   requiresApprovalToken = false,
@@ -66,7 +67,7 @@ export function ApprovalReviewCard({
   }
 
   const departmentLabel = getDepartmentLabel(draft.category);
-  const dupContext = extractDuplicateContext(run);
+  const dupContext = extractDuplicateContext(run, apiErrorInfo);
   const hasDuplicates = dupContext.hasDuplicates;
   const isOrdinaryApproveBlocked = isAwaiting && hasDuplicates && !overrideDuplicate;
   const effectiveOperatorNotes = hasDuplicates ? overrideExplanation.trim() : operatorNotes.trim();
@@ -184,13 +185,18 @@ export function ApprovalReviewCard({
                         {wo.work_order_number}
                       </span>
                       <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-                        Active / Persisted Work Order · {wo.priority}
+                        Status: {wo.status || 'OPEN'} · {wo.priority}
                       </span>
                     </div>
-                    <p className="mt-1 font-medium text-slate-900 dark:text-white">{wo.title}</p>
+                    {wo.title && (
+                      <p className="mt-1 font-medium text-slate-900 dark:text-white">{wo.title}</p>
+                    )}
                     <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                      Location: {dupContext.location} · Created:{' '}
-                      {wo.created_at ? new Date(wo.created_at).toLocaleString() : 'Recorded'}
+                      Location:{' '}
+                      {wo.building && wo.room_or_zone
+                        ? `${wo.building} — ${wo.room_or_zone}`
+                        : dupContext.location}{' '}
+                      · Created: {wo.created_at ? new Date(wo.created_at).toLocaleString() : 'Recorded'}
                     </p>
                   </li>
                 ))}
@@ -681,6 +687,13 @@ export function ApprovalReviewCard({
             <span className="font-semibold text-slate-900 dark:text-white">Decision Recorded:</span>{' '}
             {run.approval.decision} by {run.approval.decided_by} · Email authorized:{' '}
             {run.approval.send_email_authorized ? 'Yes' : 'No'}
+            {run.approval.duplicate_override
+              ? ` · Duplicate Override${
+                  run.approval.matched_work_order_numbers?.length
+                    ? ` (matched: ${run.approval.matched_work_order_numbers.join(', ')})`
+                    : ''
+                }`
+              : ''}
             {run.approval.operator_notes ? ` · Notes: "${run.approval.operator_notes}"` : ''}
           </div>
         )
