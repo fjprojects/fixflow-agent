@@ -1,8 +1,12 @@
 from django.urls import path
 from rest_framework.routers import DefaultRouter
 
-from .auth_views import (\n    RateLimitedObtainAuthToken,\n    ReporterRegistrationView,
-    ResendReporterVerificationView,\n    VerifyReporterEmailView,\n)
+from .auth_views import (
+    RateLimitedObtainAuthToken,
+    ReporterRegistrationView,
+    ResendReporterVerificationView,
+    VerifyReporterEmailView,
+)
 
 from .views import AgentRunViewSet, ComplaintViewSet, HealthView, WorkOrderViewSet
 
