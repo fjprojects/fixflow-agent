@@ -83,8 +83,8 @@ with `VITE_USE_MOCK_API=false` the React app talks to this API at
 python manage.py test fixflow.tests
 ```
 
-72 tests (2 live-integration tests and 1 PostgreSQL-only concurrency
-test skip by default). All external services are mocked in automated
+77 tests (2 live-integration tests and 1 PostgreSQL-only concurrency
+test skip by default), verified in GitHub Actions CI on the reporter-registration branch. All external services are mocked in automated
 tests; no real email is sent and no real Gemini call is made.
 Real-credential checks can be enabled manually (see
 `fixflow/tests/test_live_integrations.py`): set
