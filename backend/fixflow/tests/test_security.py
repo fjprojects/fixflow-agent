@@ -497,11 +497,10 @@ class ReporterCannotApproveTests(TestCase):
     def setUp(self):
         cache.clear()
         self.reporter = make_user("reporter@campus.edu")
-        self.operator = make_user("operator@campus.edu", staff=True)
-        self.operator_client = APIClient()
-        self.operator_client.force_authenticate(user=self.operator)
+        self.reporter_client = APIClient()
+        self.reporter_client.force_authenticate(user=self.reporter)
         self.run_id = create_run(
-            self.operator_client,
+            self.reporter_client,
             reporter_email="reporter@campus.edu",
         ).json()["agent_run"]["id"]
 
