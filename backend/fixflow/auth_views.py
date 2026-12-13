@@ -268,8 +268,8 @@ class ResendReporterVerificationView(APIView):
                     to=[user.email],
                     subject="Your new FixFlow Agent verification code",
                     body_text=(
-                        f"Hello {user.first_name},\\n\\n"
-                        f"Your new FixFlow Agent verification code is: {code}\\n\\n"
+                        f"Hello {user.first_name},\n\n"
+                        f"Your new FixFlow Agent verification code is: {code}\n\n"
                         "This code expires in 10 minutes. If you did not request it, ignore this email."
                     ),
                     idempotency_key=f"fixflow-resend-{user.pk}-{uuid.uuid4()}",
