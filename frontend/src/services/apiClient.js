@@ -104,7 +104,7 @@ export async function apiRequest(
     Accept: 'application/json',
     ...headers,
   };
-  const normalizedPath = path.replace(/\\/+$/, '');
+  const normalizedPath = path.replace(/\/+$/, '');
   const isTokenLoginRequest = normalizedPath.endsWith('/auth/token');
   if (apiAuthToken && !isTokenLoginRequest && !requestHeaders.Authorization) {
     requestHeaders.Authorization = `Token ${apiAuthToken}`;
