@@ -19,6 +19,7 @@ import { WorkOrdersView } from './components/WorkOrdersView';
 import { ComplaintHistoryView } from './components/ComplaintHistoryView';
 import { AgentActivityView } from './components/AgentActivityView';
 import { StateBadge } from './components/StateBadge';
+import { AuthGate } from './components/AuthGate';
 
 export function App({
   initialUseSimulation = isDefaultMockMode(),
@@ -103,7 +104,10 @@ export function App({
     setActiveTab(targetTab);
   }
 
+  const requireLogin = String(import.meta.env.VITE_REQUIRE_LOGIN || '').toLowerCase() === 'true';
+
   return (
+    <AuthGate enabled={requireLogin} onAuthenticated={refreshAll}>
     <AppShell
       activeTab={activeTab}
       onSelectTab={(tab) => {
@@ -294,6 +298,7 @@ export function App({
         />
       )}
     </AppShell>
+    </AuthGate>
   );
 }
 
