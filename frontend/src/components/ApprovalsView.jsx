@@ -119,6 +119,7 @@ export function ApprovalsView({
               onApprove={onApprove}
               onReject={onReject}
               isActing={isActing}
+              apiErrorInfo={apiErrorInfo}
               approvalToken={approvalToken}
               onChangeApprovalToken={onChangeApprovalToken}
               requiresApprovalToken={requiresApprovalToken}

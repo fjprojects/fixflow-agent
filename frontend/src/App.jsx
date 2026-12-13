@@ -231,6 +231,7 @@ export function App({
                     onApprove={approveRun}
                     onReject={rejectRun}
                     isActing={isActing}
+                    apiErrorInfo={apiErrorInfo}
                     approvalToken={approvalToken}
                     onChangeApprovalToken={setApprovalToken}
                     requiresApprovalToken={requiresApprovalToken}

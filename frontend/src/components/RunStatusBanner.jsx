@@ -63,9 +63,21 @@ export function RunStatusBanner({
               </p>
               <p className="text-xs opacity-90">{apiError}</p>
               {isDuplicateConflict && (
-                <p className="text-[11px] opacity-85">
-                  A duplicate work order already exists for this location. Review the existing match below or provide an exceptional override justification.
-                </p>
+                <div className="space-y-1 text-[11px] opacity-90">
+                  <p>
+                    A duplicate work order already exists for this location and category. Review the
+                    existing match below or provide an exceptional override justification.
+                  </p>
+                  {Array.isArray(apiErrorInfo?.details?.matched_work_orders) &&
+                    apiErrorInfo.details.matched_work_orders.length > 0 && (
+                      <p className="font-mono font-semibold">
+                        Existing match(es):{' '}
+                        {apiErrorInfo.details.matched_work_orders
+                          .map((m) => `${m.work_order_number} (${m.status || 'OPEN'})`)
+                          .join(', ')}
+                      </p>
+                    )}
+                </div>
               )}
               {status === 409 && !isDuplicateConflict && (
                 <p className="text-[11px] opacity-80">

@@ -333,10 +333,10 @@ export const STATE_BADGE_META = {
 };
 
 /**
- * Extracts verified duplicate match details from AgentRun draft & tool_executions
- * strictly matching origin/backend-agent (search_existing_complaints & check_open_work_orders).
+ * Extracts verified duplicate match details from AgentRun draft, tool_executions,
+ * and optional 409 DUPLICATE_WORK_ORDER error details strictly matching origin/backend-agent (e665f95).
  */
-export function extractDuplicateContext(run) {
+export function extractDuplicateContext(run, apiErrorInfo = null) {
   if (!run) {
     return {
       hasDuplicates: false,
@@ -348,19 +348,47 @@ export function extractDuplicateContext(run) {
     };
   }
 
+  const draft = run.draft_work_order || {};
+  const effectiveCategory = draft.category || run.complaint?.category_hint || null;
+  const matchesCategory = (entryCategory) =>
+    !effectiveCategory || !entryCategory || entryCategory === effectiveCategory;
+
   const tools = Array.isArray(run.tool_executions) ? run.tool_executions : [];
   const openOrdersTool = tools.find((t) => t.tool_name === 'check_open_work_orders');
   const existingTool = tools.find((t) => t.tool_name === 'search_existing_complaints');
 
-  const workOrders = Array.isArray(openOrdersTool?.output?.work_orders)
+  const draftWorkOrders = Array.isArray(draft.duplicate_work_orders)
+    ? draft.duplicate_work_orders
+    : [];
+  const toolWorkOrders = (Array.isArray(openOrdersTool?.output?.work_orders)
     ? openOrdersTool.output.work_orders
-    : [];
-  const activeRuns = Array.isArray(openOrdersTool?.output?.active_runs)
+    : []
+  ).filter((wo) => matchesCategory(wo.category));
+
+  const errWorkOrders =
+    apiErrorInfo?.code === 'DUPLICATE_WORK_ORDER' &&
+    Array.isArray(apiErrorInfo?.details?.matched_work_orders)
+      ? apiErrorInfo.details.matched_work_orders
+      : [];
+
+  // Merge and deduplicate work orders, preferring richer records from tool/error payloads
+  const woMap = new Map();
+  for (const wo of [...toolWorkOrders, ...draftWorkOrders, ...errWorkOrders]) {
+    const key = wo.work_order_id || wo.work_order_number;
+    if (!key) continue;
+    woMap.set(key, { ...(woMap.get(key) || {}), ...wo });
+  }
+  const workOrders = Array.from(woMap.values());
+
+  const activeRuns = (Array.isArray(openOrdersTool?.output?.active_runs)
     ? openOrdersTool.output.active_runs
-    : [];
-  const priorComplaints = Array.isArray(existingTool?.output?.matches)
+    : []
+  ).filter((ar) => matchesCategory(ar.category));
+
+  const priorComplaints = (Array.isArray(existingTool?.output?.matches)
     ? existingTool.output.matches
-    : [];
+    : []
+  ).filter((mc) => matchesCategory(mc.category));
 
   const incidentIds = new Set();
   for (const wo of workOrders) {
@@ -373,23 +401,25 @@ export function extractDuplicateContext(run) {
     if (mc.complaint_id) incidentIds.add(mc.complaint_id);
   }
 
-  const draftDupCount = Number(run.draft_work_order?.duplicate_matches || 0);
+  const draftDupCount = Number(draft.duplicate_matches || 0);
+  const errDupCount =
+    apiErrorInfo?.code === 'DUPLICATE_WORK_ORDER'
+      ? Number(apiErrorInfo?.details?.duplicate_matches || 0)
+      : 0;
   const derivedCount =
-    incidentIds.size ||
-    Math.max(
-      workOrders.length + activeRuns.length,
-      priorComplaints.length,
-      Number(openOrdersTool?.output?.open_matches || 0),
-      Number(existingTool?.output?.open_matches || existingTool?.output?.match_count || 0)
-    );
-  const duplicateCount = Math.max(draftDupCount, derivedCount);
+    incidentIds.size || Math.max(workOrders.length + activeRuns.length, priorComplaints.length);
+  const duplicateCount = Math.max(draftDupCount, errDupCount, derivedCount);
 
-  const building = run.draft_work_order?.building || run.complaint?.building || '';
-  const room = run.draft_work_order?.room_or_zone || run.complaint?.room_or_zone || '';
+  const building = draft.building || run.complaint?.building || '';
+  const room = draft.room_or_zone || run.complaint?.room_or_zone || '';
   const location = building && room ? `${building} — ${room}` : building || room;
 
   return {
-    hasDuplicates: duplicateCount > 0 || workOrders.length > 0 || activeRuns.length > 0 || priorComplaints.length > 0,
+    hasDuplicates:
+      duplicateCount > 0 ||
+      workOrders.length > 0 ||
+      activeRuns.length > 0 ||
+      priorComplaints.length > 0,
     duplicateCount,
     location,
     workOrders,
